@@ -39,6 +39,20 @@ SUN_ANGLE = 0.53
 # appear to move (west to east felt backwards -- east to west is correct).
 SUN_DEGREES_PER_SECOND = -15.0
 
+# A second, much dimmer DistantLight aimed from the opposite side of the sun, so the
+# night side of the globe (and the weather shells over it) reads as dark rather than
+# as nothing at all. Pointing it anti-solar instead of using a DomeLight keeps it off
+# the sunlit hemisphere entirely -- and avoids a second dome light fighting the
+# starfield's, which is the problem _remove_default_lights() documents.
+#
+# NIGHT_FILL_FRACTION is a fraction of SUN_INTENSITY: 0.03 is "just visible". Turn the
+# night side off again with 0.0. Tunable live:
+#   from talon_defense.geospatial_virtual_testbed_viewer_ext.extension import get_sim_manager
+#   get_sim_manager().set_night_fill(0.06)
+NIGHT_FILL_LIGHT_PATH = LIGHTS_SCOPE_PATH.AppendChild("NightFillLight")
+NIGHT_FILL_FRACTION = 0.03
+NIGHT_FILL_COLOR = Gf.Vec3f(0.6, 0.7, 1.0)  # cool, so it reads as moonlight not daylight
+
 BACKGROUND_SCOPE_PATH = Sdf.Path("/World/Background")
 STARFIELD_PATH = BACKGROUND_SCOPE_PATH.AppendChild("Starfield")
 

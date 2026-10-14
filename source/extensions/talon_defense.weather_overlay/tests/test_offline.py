@@ -241,6 +241,14 @@ def test_mdl_material():
     sphere.set_emissive_intensity(2500)
     sphere.set_opacity_scale(0.5)
     assert sh.GetInput("emissive_intensity").Get() == 2500.0 and sh.GetInput("opacity_scale").Get() == 0.5
+
+    # the night-side glow: authored, live-settable, never negative
+    assert sh.GetInput("ambient").Get() == pytest.approx(50.0)
+    sphere.set_ambient(120.0)
+    assert sh.GetInput("ambient").Get() == pytest.approx(120.0) and sphere.ambient == pytest.approx(120.0)
+    sphere.set_ambient(-3.0)
+    assert sh.GetInput("ambient").Get() == 0.0
+    assert "float ambient" in src and "unlit ? emissive_intensity : ambient" in src
     sphere.set_field(seq.get(0), Style(vmin=0, vmax=1, opacity=0.4))
     alpha = UsdGeom.PrimvarsAPI(stage.GetPrimAtPath("/World/S/Shell")).GetPrimvar("dataOpacity").Get()
     assert np.allclose(np.array(alpha), 0.4)
@@ -779,6 +787,14 @@ def test_add_wind_makes_shell_and_arrows_sharing_one_decode():
         arrows.set_opacity_scale(0.5)
         shader = UsdShade.Shader(stage.GetPrimAtPath("/World/Weather/wind10m_arrows/Looks/DataShell/Surface"))
         assert shader.GetInput("opacity_scale").Get() == pytest.approx(0.5)
+
+        # one night-side floor for the whole overlay, shells and arrows alike
+        shell_shader = UsdShade.Shader(stage.GetPrimAtPath("/World/Weather/wind10m/Looks/DataShell/Surface"))
+        assert shader.GetInput("ambient").Get() == pytest.approx(50.0)
+        w.set_ambient(90.0)
+        assert shader.GetInput("ambient").Get() == pytest.approx(90.0)
+        assert shell_shader.GetInput("ambient").Get() == pytest.approx(90.0)
+        assert w.defaults["ambient"] == pytest.approx(90.0)  # layers added later inherit it
 
         # closing one layer must not stop the decode the other still needs
         w.remove("wind10m_arrows")

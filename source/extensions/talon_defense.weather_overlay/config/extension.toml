@@ -49,6 +49,7 @@ exts."talon_defense.weather_overlay".unlit = false            # colors via emiss
 exts."talon_defense.weather_overlay".emissive_scale = 1.0    # raise if the unlit shell reads dark under your exposure
 exts."talon_defense.weather_overlay".material = "mdl"              # "mdl" = bundled DataShell.mdl (real alpha in RTX); "preview" = UsdPreviewSurface
 exts."talon_defense.weather_overlay".emissive_intensity = 100.0   # unlit brightness with material = "mdl" (light-intensity scale)
+exts."talon_defense.weather_overlay".ambient = 50.0          # with unlit = false: night-side glow so lit shells aren't black (0 = dark; ~1-3% of your sun)
 exts."talon_defense.weather_overlay".double_sided = true
 exts."talon_defense.weather_overlay".backend = "auto"        # auto | usd | fabric
 exts."talon_defense.weather_overlay".fractional_cutout = false

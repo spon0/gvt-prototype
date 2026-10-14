@@ -42,7 +42,8 @@ def start(grib: str | Iterable[str] | None = None, select: Mapping[str, Any] | N
           stride: int | None = None, max_points: int | None = 400_000,
           hours_per_second: float = 6.0, clock: str = "wall", unlit: bool = True,
           double_sided: bool = False, emissive_scale: float = 1.0, material: str = "mdl",
-          emissive_intensity: float = 1000.0, backend: str = "auto", stage: Any = None,
+          emissive_intensity: float = 1000.0, ambient: float = 50.0,
+          backend: str = "auto", stage: Any = None,
           fractional_cutout: bool = True, replace: bool = True) -> Session:
     """Load GRIB frames, build the shell and start playing.
 
@@ -80,7 +81,7 @@ def start(grib: str | Iterable[str] | None = None, select: Mapping[str, Any] | N
 
     sphere = GribSphere(stage, path, sequence.grid, radius=radius, unlit=unlit,
                         double_sided=double_sided, emissive_scale=emissive_scale, material=material,
-                        emissive_intensity=emissive_intensity, backend=backend)
+                        emissive_intensity=emissive_intensity, ambient=ambient, backend=backend)
     player = GribPlayer(sphere, sequence, style, hours_per_second=hours_per_second, clock=clock,
                         fractional_cutout=fractional_cutout)
     player.start()

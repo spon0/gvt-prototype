@@ -68,7 +68,8 @@ class WindArrows:
     def __init__(self, stage: Usd.Stage, path: str | Sdf.Path, grid: GribGrid, *,
                  radius: float = 64.5, step_deg: float = 5.0, length: float = 1.2,
                  speed_ref: float = 40.0, min_length_fraction: float = 0.2, width: float = 0.18,
-                 unlit: bool = True, emissive_intensity: float = 1000.0, material: str = "mdl",
+                 unlit: bool = True, emissive_intensity: float = 1000.0,
+                 ambient: float = 50.0, material: str = "mdl",
                  layer: Sdf.Layer | None = None):
         self.stage = stage
         self.path = Sdf.Path(str(path))
@@ -83,6 +84,7 @@ class WindArrows:
         self.width = float(width)
         self.unlit = unlit
         self.emissive_intensity = float(emissive_intensity)
+        self.ambient = float(ambient)
         self.material = material
         self.indices = sample_indices(grid, step_deg)
         self.n_arrows = len(self.indices)
@@ -126,7 +128,7 @@ class WindArrows:
 
             material = define_data_material(self.stage, self.material_path, unlit=self.unlit,
                                             emissive_intensity=self.emissive_intensity,
-                                            kind=self.material)
+                                            ambient=self.ambient, kind=self.material)
             UsdShade.MaterialBindingAPI.Apply(curves.GetPrim()).Bind(material)
         self._points_spec = self.curves_path.AppendProperty("points")
         self._color_spec = self.curves_path.AppendProperty(f"primvars:{COLOR_PRIMVAR}")
@@ -182,6 +184,14 @@ class WindArrows:
             inp = self._shader_input("opacity_scale")
             if inp:
                 inp.Set(float(value))
+
+    def set_ambient(self, value: float) -> None:
+        """Night-side brightness (light-intensity scale, material="mdl")."""
+        self.ambient = max(0.0, float(value))
+        with Usd.EditContext(self.stage, self.layer):
+            inp = self._shader_input("ambient")
+            if inp:
+                inp.Set(self.ambient)
 
     def set_emissive_intensity(self, value: float) -> None:
         self.emissive_intensity = float(value)

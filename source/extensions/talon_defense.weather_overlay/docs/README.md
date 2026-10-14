@@ -60,6 +60,7 @@ grid and update rate.
 | `w.set_all_visible(False)` | hide the whole overlay at the parent prim |
 | `w["t2m"].set_active(False)` | drop the prim entirely: frees renderer memory, slow to come back |
 | `w["t2m"].set_opacity_scale(0.4)` | fade a layer without re-uploading (MDL material) |
+| `w.set_ambient(50)` | night-side brightness of every layer (see Night side) |
 | `w.play()` / `w.pause()` / `w.seek(24)` / `w.seek_time(dt)` | shared clock (from script; the panel has no transport) |
 
 **One clock, absolute time.** Layers are aligned on valid time, not on frame index, so
@@ -188,7 +189,8 @@ exts."talon_defense.weather_overlay".layers.wind10m = { kind = "wind", glob = "C
 Per-layer keys: `glob`, `select`, `cmap`, `vmin`, `vmax`, `opacity`, `opacity_ramp`,
 `log_scale`, `stride`, `radius`, `visible`, `order`. Shared keys: `radius` (the base
 radius), `layer_separation`, `layers_root`, `hours_per_second`, `clock`, `max_points`,
-`unlit`, `emissive_intensity`, `material`, `backend`, `fractional_cutout`, `ui`.
+`unlit`, `emissive_intensity`, `ambient`, `material`, `backend`, `fractional_cutout`,
+`ui`.
 
 ## Rendering notes
 
@@ -196,6 +198,7 @@ radius), `layer_separation`, `layers_root`, `hours_per_second`, `clock`, `max_po
 |---|---|
 | Transparency | Fractional cutout opacity must be on. The extension sets both carb keys and the matching attributes on the viewport's render product, and the app's `.kit` sets them at startup. |
 | Brightness | `unlit = true` emits the colours (readable on the night side). MDL emission uses the same scale as light intensities, not 0-1: tune `emissive_intensity` (`w["pwat"].sphere.set_emissive_intensity(2500)`). |
+| Night side | With `unlit = false` a shell is lit by the scene, so it would go black where no light reaches it. `ambient` (default 50, light-intensity scale) is a small self-illumination that keeps it faintly visible: `w.set_ambient(50)`, or per layer `w["pwat"].set_ambient(80)`. Roughly 1-3% of your sun's intensity; `0` restores a fully dark night side. The sunlit side is unchanged - the sun swamps it. |
 | Colours | Built-in colormaps are sRGB and linearised before upload. `cmap` also takes an (N,3) array or a matplotlib colormap. |
 | Missing data | GRIB bitmap points become NaN and render at `Style.missing_opacity` (0 = a hole). |
 | Shadows | `primvars:doNotCastShadows` is on, so a shell doesn't darken the globe. |

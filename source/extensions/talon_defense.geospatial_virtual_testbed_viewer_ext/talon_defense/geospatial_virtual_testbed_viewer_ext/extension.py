@@ -68,6 +68,7 @@ class GvtManager(omni.ext.IExt):
         self._camera: CameraControl = CameraControl()
         self._earth: Earth = Earth()
         self._sun: Sun = Sun(self)
+        self._weather = None
 
         usd_context = omni.usd.get_context()
 
@@ -133,6 +134,19 @@ class GvtManager(omni.ext.IExt):
     def toggle_simulation_paused(self) -> bool:
         self.set_simulation_paused(not self._sim_paused)
         return self._sim_paused
+
+    # ---- night side ---------------------------------------------------------------
+    # The sun is the only real light, so without these the unlit hemisphere is pure
+    # black. Both knobs are a fraction/level you can dial live from the Script Editor.
+
+    def set_night_fill(self, fraction: float) -> None:
+        """Brightness of the anti-solar fill light, as a fraction of the sun (0 = off)."""
+        self._sun.set_night_fill(fraction)
+
+    def set_weather_ambient(self, intensity: float) -> None:
+        """Night-side glow of the weather shells (light-intensity scale, 0 = dark)."""
+        if self._weather is not None:
+            self._weather.set_ambient(intensity)
 
     def _make_axes(self):
         stage = omni.usd.get_context().get_stage()
@@ -259,6 +273,7 @@ class GvtManager(omni.ext.IExt):
         # weather, the sun and anything else on that clock show the same instant.
         w = WeatherLayers(base_radius=66.0, separation=0.1, unlit=False,
                           clock="simulation", sim_clock=self)
+        self._weather = w
         w.add("pwat", f"{sessionDir}/*.pwat.*.grib2", {"shortName": "pwat"},
             cmap="turbo", opacity_ramp=[20, 60, 0.0, 0.15])
         w.add("tcdc", f"{sessionDir}/*.tcdc.*.grib2", {"shortName": "tcc"},

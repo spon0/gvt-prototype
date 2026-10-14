@@ -57,7 +57,8 @@ class WeatherLayer:
 
     def __init__(self, name: str, stage: Usd.Stage, path: str | Sdf.Path, sequence: Any,
                  style: Style, radius: float, *, unlit: bool = True,
-                 emissive_intensity: float = 1000.0, material: str = "mdl",
+                 emissive_intensity: float = 1000.0, ambient: float = 50.0,
+                 material: str = "mdl",
                  double_sided: bool = False, backend: str = "auto",
                  layer: Sdf.Layer | None = None, lookahead: int = 3):
         self.name = name
@@ -65,7 +66,8 @@ class WeatherLayer:
         self.style = style
         self.lookahead = lookahead
         self.sphere = GribSphere(stage, path, sequence.grid, radius=radius, unlit=unlit,
-                                 emissive_intensity=emissive_intensity, material=material,
+                                 emissive_intensity=emissive_intensity, ambient=ambient,
+                                 material=material,
                                  double_sided=double_sided, backend=backend, layer=layer)
         self.times: list[_dt.datetime] = list(sequence.times)
         self.hours_abs = np.asarray(sequence.hours, dtype=np.float64)  # re-based by set_epoch
@@ -140,6 +142,10 @@ class WeatherLayer:
         self.opacity_scale = float(value)
         self.sphere.set_opacity_scale(self.opacity_scale)
 
+    def set_ambient(self, value: float) -> None:
+        """How bright this layer stays on the night side (light-intensity scale)."""
+        self.sphere.set_ambient(value)
+
     @property
     def units(self) -> str:
         return str(getattr(self.sequence, "meta", {}).get("units", ""))
@@ -160,7 +166,8 @@ class ArrowLayer:
     def __init__(self, name: str, stage: Usd.Stage, path: str | Sdf.Path, vector: VectorSequence,
                  style: Style, radius: float, *, step_deg: float = 5.0, length: float = 1.2,
                  speed_ref: float = 40.0, width: float = 0.18, unlit: bool = True,
-                 emissive_intensity: float = 1000.0, material: str = "mdl",
+                 emissive_intensity: float = 1000.0, ambient: float = 50.0,
+                 material: str = "mdl",
                  layer: Sdf.Layer | None = None, lookahead: int = 3):
         from .arrows import WindArrows
 
@@ -170,7 +177,8 @@ class ArrowLayer:
         self.lookahead = lookahead
         self.arrows = WindArrows(stage, path, vector.grid, radius=radius, step_deg=step_deg,
                                  length=length, speed_ref=speed_ref, width=width, unlit=unlit,
-                                 emissive_intensity=emissive_intensity, material=material, layer=layer)
+                                 emissive_intensity=emissive_intensity, ambient=ambient,
+                                 material=material, layer=layer)
         self.sphere = self.arrows  # same knobs (radius, opacity scale, emissive) for the UI
         self.times: list[_dt.datetime] = list(vector.times)
         self.hours_abs = np.asarray(vector.hours, dtype=np.float64)
@@ -207,6 +215,9 @@ class ArrowLayer:
     def set_opacity_scale(self, value: float) -> None:
         self.opacity_scale = float(value)
         self.arrows.set_opacity_scale(self.opacity_scale)
+
+    def set_ambient(self, value: float) -> None:
+        self.arrows.set_ambient(value)
 
     def render_at(self, hours_abs: float, *, interpolate: bool = True, force: bool = False) -> bool:
         if not self._visible:
@@ -274,7 +285,8 @@ class WeatherLayers:
                  sim_event_type: int | None = None, sim_offset_hours: float = 0.0,
                  max_upload_hz: float | None = 30.0,
                  max_points: int | None = 400_000, unlit: bool = True,
-                 emissive_intensity: float = 1000.0, material: str = "mdl",
+                 emissive_intensity: float = 1000.0, ambient: float = 50.0,
+                 material: str = "mdl",
                  double_sided: bool = False, backend: str = "auto",
                  usd_layer: Sdf.Layer | None = None, fractional_cutout: bool = True):
         if stage is None:
@@ -298,8 +310,8 @@ class WeatherLayers:
         self.sim_offset_hours = float(sim_offset_hours)
         self.max_upload_hz = max_upload_hz
         self.defaults = dict(max_points=max_points, unlit=unlit, material=material,
-                             emissive_intensity=emissive_intensity, double_sided=double_sided,
-                             backend=backend)
+                             emissive_intensity=emissive_intensity, ambient=ambient,
+                             double_sided=double_sided, backend=backend)
         self.fractional_cutout = fractional_cutout
         self.layers: dict[str, WeatherLayer] = {}
         self.epoch: _dt.datetime | None = None
@@ -400,7 +412,8 @@ class WeatherLayers:
                                 speed_ref=float(speed_ref if speed_ref is not None else (vmax or 40.0)),
                                 width=width, layer=self.usd_layer,
                                 **{k: v for k, v in options.items()
-                                   if k in ("unlit", "emissive_intensity", "material")})
+                                   if k in ("unlit", "emissive_intensity", "ambient",
+                                            "material")})
             self.layers[arrow_name] = arrows
             made["arrows"] = arrows
         self._rebase()
@@ -482,6 +495,17 @@ class WeatherLayers:
         with Usd.EditContext(self.stage, self.usd_layer):
             img = UsdGeom.Imageable(self.stage.GetPrimAtPath(self.root))
             img.MakeVisible() if visible else img.MakeInvisible()
+
+    def set_ambient(self, value: float) -> None:
+        """Night-side brightness for every layer, on the light-intensity scale.
+
+        Lit shells (``unlit=False``) go black where the sun doesn't reach them; this
+        keeps them faintly readable. Roughly 1-3% of the scene's sun intensity; 0 for
+        a dark night side. New layers inherit it.
+        """
+        self.defaults["ambient"] = max(0.0, float(value))
+        for layer in self.layers.values():
+            layer.set_ambient(self.defaults["ambient"])
 
     # ---------------------------------------------------------------- clock
     @property

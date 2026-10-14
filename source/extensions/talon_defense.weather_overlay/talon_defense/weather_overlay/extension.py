@@ -92,6 +92,7 @@ class GribSphereExtension(omni.ext.IExt):
                 sim_clock=_resolve_sim_clock(get), sim_offset_hours=float(get("sim_offset_hours", 0.0)),
                 max_points=int(get("max_points", 400_000)), unlit=bool(get("unlit", True)),
                 emissive_intensity=float(get("emissive_intensity", 1000.0)),
+                ambient=float(get("ambient", 50.0)),
                 material=str(get("material", "mdl")),
                 double_sided=bool(get("double_sided", False)), backend=get("backend", "auto"),
                 fractional_cutout=bool(get("fractional_cutout", True)))
@@ -147,6 +148,7 @@ class GribSphereExtension(omni.ext.IExt):
                   emissive_scale=float(get("emissive_scale", 1.0)),
                   material=str(get("material", "mdl")),
                   emissive_intensity=float(get("emissive_intensity", 1000.0)),
+                  ambient=float(get("ambient", 50.0)),
                   backend=get("backend", "auto"), fractional_cutout=bool(get("fractional_cutout", True)))
         except Exception as exc:  # noqa: BLE001 - report, don't break app startup
             _log.error(f"GRIB sphere autostart failed: {exc}")

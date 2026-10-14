@@ -224,6 +224,10 @@ class GribSphere:
             "preview" (UsdPreviewSurface + primvar readers, for non-RTX renderers).
         emissive_intensity: brightness of unlit colors with material="mdl" (same scale
             as light intensities); change live with :meth:`set_emissive_intensity`.
+        ambient: with unlit=False and material="mdl", self-illumination that keeps the
+            unlit side of the shell (the night side of a globe) faintly visible instead
+            of black. Light-intensity scale, like emissive_intensity: about 1-3% of the
+            scene's sun. 0 for a fully dark night side.
         layer: layer to author into. Default: the session layer, so the live overlay
             is never saved into the user's file and never touches undo.
         backend: "auto" (Fabric when FSD is on and usdrt is available, else USD),
@@ -234,7 +238,8 @@ class GribSphere:
                  radius: float = 100.0, unlit: bool = True, double_sided: bool = False,
                  cast_shadows: bool = False, emissive_scale: float = 1.0,
                  material: str = "mdl", emissive_intensity: float = 1000.0,
-                 layer: Sdf.Layer | None = None, backend: str = "auto"):
+                 ambient: float = 50.0, layer: Sdf.Layer | None = None,
+                 backend: str = "auto"):
         self.stage = stage
         self.path = Sdf.Path(str(path))
         self.mesh_path = self.path.AppendChild("Shell")
@@ -251,6 +256,7 @@ class GribSphere:
         elif material not in ("mdl", "preview"):
             raise ValueError(f"material must be 'mdl' or 'preview', not {material!r}")
         self.emissive_intensity = float(emissive_intensity)
+        self.ambient = float(ambient)
         self.backend = backend
         self._radius = float(radius)
         self._writer: Any = None
@@ -301,7 +307,8 @@ class GribSphere:
 
     def _define_material(self) -> UsdShade.Material:
         return define_data_material(self.stage, self.material_path, unlit=self.unlit,
-                                    emissive_intensity=self.emissive_intensity, kind=self.material)
+                                    emissive_intensity=self.emissive_intensity,
+                                    ambient=self.ambient, kind=self.material)
 
     # ---------------------------------------------------------------- per frame
     @property
@@ -386,6 +393,14 @@ class GribSphere:
             if inp:
                 inp.Set(self.emissive_intensity)
 
+    def set_ambient(self, value: float) -> None:
+        """Night-side brightness (light-intensity scale, material="mdl")."""
+        self.ambient = max(0.0, float(value))
+        with Usd.EditContext(self.stage, self.layer):
+            inp = self._mdl_input("ambient")
+            if inp:
+                inp.Set(self.ambient)
+
     def set_opacity_scale(self, value: float) -> None:
         """Multiply every vertex's opacity (material="mdl") without re-uploading."""
         with Usd.EditContext(self.stage, self.layer):
@@ -406,23 +421,26 @@ class GribSphere:
 
 
 def define_data_material(stage: Usd.Stage, path: Sdf.Path, *, unlit: bool = True,
-                         emissive_intensity: float = 1000.0, kind: str = "mdl") -> UsdShade.Material:
+                         emissive_intensity: float = 1000.0, ambient: float = 50.0,
+                         kind: str = "mdl") -> UsdShade.Material:
     """The material that reads dataColor/dataOpacity - shared by shells and wind curves."""
     UsdGeom.Scope.Define(stage, path.GetParentPath())
     material = UsdShade.Material.Define(stage, path)
     if kind == "mdl":
-        return _define_mdl_material(stage, path, material, unlit, emissive_intensity)
+        return _define_mdl_material(stage, path, material, unlit, emissive_intensity, ambient)
     return _define_preview_material(stage, path, material, unlit)
 
 
 def _define_mdl_material(stage: Usd.Stage, base: Sdf.Path, material: UsdShade.Material,
-                         unlit: bool, emissive_intensity: float) -> UsdShade.Material:
+                         unlit: bool, emissive_intensity: float,
+                         ambient: float = 50.0) -> UsdShade.Material:
     shader = UsdShade.Shader.Define(stage, base.AppendChild("Surface"))
     shader.SetSourceAsset(Sdf.AssetPath(DATA_SHELL_MDL), "mdl")
     shader.SetSourceAssetSubIdentifier("DataShell", "mdl")
     shader.CreateInput("unlit", Sdf.ValueTypeNames.Bool).Set(bool(unlit))
     shader.CreateInput("emissive_intensity", Sdf.ValueTypeNames.Float).Set(float(emissive_intensity))
     shader.CreateInput("opacity_scale", Sdf.ValueTypeNames.Float).Set(1.0)
+    shader.CreateInput("ambient", Sdf.ValueTypeNames.Float).Set(float(ambient))
     out = shader.CreateOutput("out", Sdf.ValueTypeNames.Token)
     material.CreateSurfaceOutput("mdl").ConnectToSource(out)
     material.CreateDisplacementOutput("mdl").ConnectToSource(out)

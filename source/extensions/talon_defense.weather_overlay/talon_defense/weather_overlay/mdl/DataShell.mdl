@@ -26,13 +26,22 @@ export material DataShell(
         anno::display_name("Opacity Scale"),
         anno::description("Multiplies the per-vertex opacity."),
         anno::hard_range(0.0, 1.0)
+    ]],
+    float ambient = 50.0
+    [[
+        anno::display_name("Ambient"),
+        anno::description("Self-illumination when lit, so the night side of the shell stays faintly readable instead of going black. Same scale as light intensities: around 1-3% of your sun's intensity reads as 'dim but there'. 0 restores a fully unlit night side."),
+        anno::soft_range(0.0, 1000.0)
     ]]
 )
 = let {
     color data_color = color(scene::data_lookup_float3("dataColor", float3(1.0, 0.0, 1.0)));
     float data_opacity = scene::data_lookup_float("dataOpacity", 1.0);
     color base_color = unlit ? color(0.0) : data_color;
-    color glow = unlit ? data_color * emissive_intensity : color(0.0);
+    // Lit shells still emit a little, so they don't disappear where no light reaches
+    // them. Unlit shells emit everything, which is what `unlit` has always meant.
+    float glow_scale = unlit ? emissive_intensity : ambient;
+    color glow = data_color * glow_scale;
 } in material(
     surface: material_surface(
         scattering: df::diffuse_reflection_bsdf(tint: base_color),
