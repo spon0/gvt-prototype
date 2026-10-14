@@ -40,6 +40,7 @@ from pxr import Sdf, Tf, Usd, UsdGeom
 from . import _log
 from .player import blended_values, frame_at, subscribe_update, wrap_hours, _release
 from .style import OpacityRamp, Style
+from .vector import VectorSequence
 from .usd_sphere import GribSphere, enable_fractional_cutout_opacity
 
 _MANAGERS: list["WeatherLayers"] = []
@@ -125,6 +126,9 @@ class WeatherLayer:
         self._last_key = key
         return True
 
+    def is_valid(self) -> bool:
+        return self.sphere.is_valid()
+
     def restyle(self, style: Style | None = None) -> None:
         if style is not None:
             self.style = style
@@ -147,6 +151,95 @@ class WeatherLayer:
     def __repr__(self) -> str:
         return (f"<WeatherLayer {self.name} {len(self.times)} frames "
                 f"r={self.sphere.radius:g} {'visible' if self._visible else 'hidden'}>")
+
+
+class ArrowLayer:
+    """Wind arrows (BasisCurves) driven by a VectorSequence, on the shared clock."""
+
+    def __init__(self, name: str, stage: Usd.Stage, path: str | Sdf.Path, vector: VectorSequence,
+                 style: Style, radius: float, *, step_deg: float = 5.0, length: float = 1.2,
+                 speed_ref: float = 40.0, width: float = 0.18, unlit: bool = True,
+                 emissive_intensity: float = 1000.0, material: str = "mdl",
+                 layer: Sdf.Layer | None = None, lookahead: int = 3):
+        from .arrows import WindArrows
+
+        self.name = name
+        self.sequence = vector
+        self.style = style
+        self.lookahead = lookahead
+        self.arrows = WindArrows(stage, path, vector.grid, radius=radius, step_deg=step_deg,
+                                 length=length, speed_ref=speed_ref, width=width, unlit=unlit,
+                                 emissive_intensity=emissive_intensity, material=material, layer=layer)
+        self.sphere = self.arrows  # same knobs (radius, opacity scale, emissive) for the UI
+        self.times: list[_dt.datetime] = list(vector.times)
+        self.hours_abs = np.asarray(vector.hours, dtype=np.float64)
+        self._visible = True
+        self._last_key: tuple | None = None
+        self.opacity_scale = 1.0
+
+    # time / visibility behave exactly like a shell layer
+    set_epoch = WeatherLayer.set_epoch
+    time_range = WeatherLayer.time_range
+    covers = WeatherLayer.covers
+    visible = WeatherLayer.visible
+    restyle = WeatherLayer.restyle
+    units = WeatherLayer.units
+
+    def set_visible(self, visible: bool) -> None:
+        if visible == self._visible:
+            return
+        self._visible = bool(visible)
+        self.arrows.set_visible(self._visible)
+        if self._visible:
+            self._last_key = None
+
+    def set_active(self, active: bool) -> None:
+        prim = self.arrows.stage.GetPrimAtPath(self.arrows.path)
+        if prim:
+            with Usd.EditContext(self.arrows.stage, self.arrows.layer):
+                prim.SetActive(bool(active))
+        self._last_key = None
+
+    def is_valid(self) -> bool:
+        return self.arrows.is_valid()
+
+    def set_opacity_scale(self, value: float) -> None:
+        self.opacity_scale = float(value)
+        self.arrows.set_opacity_scale(self.opacity_scale)
+
+    def render_at(self, hours_abs: float, *, interpolate: bool = True, force: bool = False) -> bool:
+        if not self._visible:
+            return False
+        h = min(max(hours_abs, self.hours_abs[0]), self.hours_abs[-1])
+        i, w = frame_at(self.hours_abs, h, interpolate)
+        key = (i, round(w, 3))
+        if key == self._last_key and not force:
+            return False
+        self.sequence.prefetch(range(i + 1, i + 1 + self.lookahead))
+        first = self.sequence.get(i)
+        if first is None:
+            return False
+        u, v = first
+        if w > 0.0:
+            nxt = self.sequence.get(i + 1)
+            if nxt is None:
+                return False
+            u = u + (nxt[0] - u) * np.float32(w)
+            v = v + (nxt[1] - v) * np.float32(w)
+        if self.style.vmin is None or self.style.vmax is None:
+            self.style.autoscale(np.hypot(u, v))
+        self.arrows.update(u, v, self.style)
+        self._last_key = key
+        return True
+
+    def close(self, remove_prim: bool = True) -> None:
+        self.sequence.close()  # reference counted: the speed shell may still be using it
+        if remove_prim:
+            self.arrows.remove()
+
+    def __repr__(self) -> str:
+        return (f"<ArrowLayer {self.name} {self.arrows.n_arrows:,} arrows "
+                f"r={self.arrows.radius:g} {'visible' if self._visible else 'hidden'}>")
 
 
 class WeatherLayers:
@@ -246,6 +339,61 @@ class WeatherLayers:
         if self._sub is not None:
             layer.render_at(self._wrapped_hours(), interpolate=self.interpolate, force=True)
         return layer
+
+    def add_wind(self, name: str, paths: str | Iterable[str],
+                 select_u: Mapping[str, Any] | None = None, select_v: Mapping[str, Any] | None = None, *,
+                 paths_v: str | Iterable[str] | None = None, mode: str = "both",
+                 cmap: Any = "turbo", vmin: float | None = 0.0, vmax: float | None = 40.0,
+                 opacity: Any = 0.45, opacity_ramp: Iterable[float] | None = None,
+                 stride: int | None = None, step_deg: float = 5.0, length: float = 1.2,
+                 speed_ref: float | None = None, width: float = 0.18, visible: bool = True,
+                 radius: float | None = None, **sphere_kwargs: Any) -> dict[str, Any]:
+        """Add u/v wind as a speed shell, arrows, or both (one decode shared by both).
+
+        mode: "speed" (colour shell of wind speed), "arrows" (direction + speed darts)
+        or "both" (default; the arrows sit one separation above the shell).
+        """
+        if mode not in ("both", "speed", "arrows"):
+            raise ValueError(f"mode must be 'both', 'speed' or 'arrows', not {mode!r}")
+        vector = VectorSequence(paths, select_u, select_v, paths_v=paths_v, stride=stride,
+                                max_points=self.defaults["max_points"])
+        ramp = list(opacity_ramp or [])
+        made: dict[str, Any] = {}
+        options = {k: v for k, v in self.defaults.items() if k != "max_points"}
+        options.update(sphere_kwargs)
+
+        def _style() -> Style:
+            return Style(cmap=cmap, vmin=vmin, vmax=vmax,
+                         opacity=OpacityRamp(*map(float, ramp)) if len(ramp) in (2, 4, 5)
+                         else float(opacity))
+
+        if mode in ("both", "speed"):
+            speed = vector.component("speed")
+            vector.retain()
+            layer = WeatherLayer(name, self.stage, self.root.AppendChild(_prim_name(name)), speed,
+                                 _style(), self._radius_for(radius), layer=self.usd_layer, **options)
+            self.layers[name] = layer
+            made["speed"] = layer
+        if mode in ("both", "arrows"):
+            arrow_name = f"{name}_arrows" if mode == "both" else name
+            vector.retain()
+            arrows = ArrowLayer(arrow_name, self.stage, self.root.AppendChild(_prim_name(arrow_name)),
+                                vector, _style(), self._radius_for(None if mode == "both" else radius),
+                                step_deg=step_deg, length=length,
+                                speed_ref=float(speed_ref if speed_ref is not None else (vmax or 40.0)),
+                                width=width, layer=self.usd_layer,
+                                **{k: v for k, v in options.items()
+                                   if k in ("unlit", "emissive_intensity", "material")})
+            self.layers[arrow_name] = arrows
+            made["arrows"] = arrows
+        self._rebase()
+        for layer in made.values():
+            layer.set_visible(visible)
+            if self._sub is not None:
+                layer.render_at(self._wrapped_hours(), interpolate=self.interpolate, force=True)
+        _log.info(f"wind '{name}': {len(vector)} frames, {vector.grid.n_points:,} grid points, "
+                  f"{', '.join(made)} - {vector.times[0]:%Y-%m-%d %HZ} .. {vector.times[-1]:%Y-%m-%d %HZ}")
+        return made
 
     def _radius_for(self, radius: float | None) -> float:
         if radius is not None:
@@ -401,7 +549,7 @@ class WeatherLayers:
         hours = self._wrapped_hours()
         uploaded = False
         for layer in list(self.layers.values()):
-            if not layer.sphere.is_valid():
+            if not layer.is_valid():
                 _log.warn(f"layer '{layer.name}' lost its prim; dropping it")
                 self.layers.pop(layer.name, None)
                 continue

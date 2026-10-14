@@ -60,6 +60,7 @@ exts."talon_defense.weather_overlay".fractional_cutout = false
 # stride, radius, visible, order. See docs/README.md.
 # exts."talon_defense.weather_overlay".layers.pwat = { glob = "C:/data/gfs/*.pwat.*.grib2", select = { shortName = "pwat" }, cmap = "viridis", opacity_ramp = [20.0, 60.0, 0.0, 0.15], order = 1 }
 # exts."talon_defense.weather_overlay".layers.t2m = { glob = "C:/data/gfs/*.t2m.*.grib2", select = { shortName = "2t" }, cmap = "coolwarm", vmin = 240.0, vmax = 310.0, opacity = 0.2, order = 2 }
+# exts."talon_defense.weather_overlay".layers.wind10m = { kind = "wind", glob = "C:/data/gfs/*.wind10m.*.grib2", select_u = { shortName = "10u" }, select_v = { shortName = "10v" }, vmax = 40.0, step_deg = 5.0, mode = "both", order = 3 }
 exts."talon_defense.weather_overlay".layers_root = "/World/Weather"
 exts."talon_defense.weather_overlay".layer_separation = 0.3   # gap between shells, stage units
 exts."talon_defense.weather_overlay".ui = true                # open the Weather Layers panel

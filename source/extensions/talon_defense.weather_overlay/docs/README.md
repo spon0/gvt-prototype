@@ -73,6 +73,39 @@ transparent shell adds an any-hit intersection per ray, so a handful is fine, a 
 is not. Measured outside Kit, per layer per upload: ~35-40 ms at full GFS 0.25°
 (1.04M vertices), ~8-12 ms at stride 2 (260k, the auto default).
 
+## Wind (u/v)
+
+```python
+w.add_wind("wind10m", "C:/data/gfs/*.wind10m.*.grib2",
+           {"shortName": "10u"}, {"shortName": "10v"},
+           vmin=0, vmax=40, step_deg=5.0)      # -> speed shell + arrows, one decode
+```
+
+`mode` picks what gets built: `"speed"` (a colour shell of wind speed), `"arrows"`
+(direction and speed as darts) or `"both"` (default, arrows one separation above the
+shell). Both layers behave like any other layer - toggles, solo, panel, shared clock -
+and they share a single decode, so u and v are read once.
+
+- **Arrows** are BasisCurves: three points per dart (tail, shoulder, tip) with widths
+  tapering to zero, coloured per point by speed through the same DataShell.mdl material.
+  `step_deg` sets the spacing (5° is ~2,000 arrows), thinned towards the poles so they
+  stay evenly spaced on the ground. Length scales with speed up to `speed_ref`, with a
+  floor at 20% so slow wind still reads; calm points collapse to nothing, since zero
+  wind has no direction.
+- **Components are rotated to earth-relative on decode** when the file says they are
+  grid-relative (`uvRelativeToGrid`, true for HRRR/NAM Lambert grids). The rotation uses
+  the grid's cone constant and `LoV`. Without it every arrow is skewed by the grid
+  convergence, worst at the edges of the domain. `rotate_to_earth=False` opts out.
+- **Other scalars** from the same pair: `uv.component("u" | "v" | "direction")`;
+  direction is meteorological degrees (the direction the wind blows *from*).
+- Between GRIB steps the shell blends the scalar speed while the arrows blend u/v and
+  take the magnitude after, so they differ slightly mid-step and agree exactly on each
+  step.
+
+Get the data with `python tools/fetch_gfs.py --preset wind10m --hours 0-48:3 --out
+C:/data/gfs` (also `wind250` for the jet stream, `wind850`); each file holds both
+components for one forecast hour.
+
 ## Settings (config/extension.toml)
 
 Single variable: set `grib_glob` (+ `select`). Several: add `layers.<name>` entries and
@@ -82,6 +115,13 @@ the extension builds one shell per entry, starts them on one clock and opens the
 ```toml
 exts."talon_defense.weather_overlay".layers.pwat = { glob = "C:/data/gfs/*.pwat.*.grib2", select = { shortName = "pwat" }, cmap = "viridis", opacity_ramp = [20.0, 60.0, 0.0, 0.85], order = 1 }
 exts."talon_defense.weather_overlay".layers.t2m  = { glob = "C:/data/gfs/*.t2m.*.grib2", select = { shortName = "2t" }, cmap = "coolwarm", vmin = 240.0, vmax = 310.0, opacity = 0.35, order = 2 }
+```
+
+A wind entry adds `kind = "wind"` with `select_u`/`select_v` (and optionally `mode`,
+`step_deg`, `length`, `speed_ref`, `width`):
+
+```toml
+exts."talon_defense.weather_overlay".layers.wind10m = { kind = "wind", glob = "C:/data/gfs/*.wind10m.*.grib2", select_u = { shortName = "10u" }, select_v = { shortName = "10v" }, vmax = 40.0, step_deg = 5.0, order = 3 }
 ```
 
 Per-layer keys: `glob`, `select`, `cmap`, `vmin`, `vmax`, `opacity`, `opacity_ramp`,

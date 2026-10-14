@@ -26,7 +26,9 @@ except ImportError:  # plain Python without USD: GRIB/mesh/style helpers only
     pxr = None
 
 if pxr is not None:
-    from .layers import WeatherLayer, WeatherLayers, close_all, weather_layers
+    from .arrows import WindArrows
+    from .layers import ArrowLayer, WeatherLayer, WeatherLayers, close_all, weather_layers
+    from .vector import VectorComponent, VectorSequence
     from .player import GribPlayer, subscribe_update
     from .session import Session, active, start, stop_all
     from .usd_sphere import GribSphere, enable_fractional_cutout_opacity

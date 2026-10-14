@@ -77,6 +77,19 @@ class GribSphereExtension(omni.ext.IExt):
             configs = dict(get("layers", {}) or {})
             for name in sorted(configs, key=lambda n: (float(configs[n].get("order", 1e9)), n)):
                 cfg = dict(configs[name])
+                if str(cfg.get("kind", "")).lower() == "wind":
+                    manager.add_wind(
+                        name, cfg["glob"], dict(cfg.get("select_u", {}) or {}) or None,
+                        dict(cfg.get("select_v", {}) or {}) or None,
+                        paths_v=cfg.get("glob_v") or None, mode=str(cfg.get("mode", "both")),
+                        cmap=cfg.get("cmap", "turbo"), vmin=_num(cfg.get("vmin")) or 0.0,
+                        vmax=_num(cfg.get("vmax")) or 40.0, opacity=float(cfg.get("opacity", 0.45)),
+                        opacity_ramp=list(cfg.get("opacity_ramp", []) or []),
+                        stride=int(cfg.get("stride", 0) or 0) or None,
+                        step_deg=float(cfg.get("step_deg", 5.0)), length=float(cfg.get("length", 1.2)),
+                        speed_ref=_num(cfg.get("speed_ref")), width=float(cfg.get("width", 0.18)),
+                        radius=_num(cfg.get("radius")), visible=bool(cfg.get("visible", True)))
+                    continue
                 manager.add(name, cfg.get("glob") or None, dict(cfg.get("select", {}) or {}) or None,
                             cmap=cfg.get("cmap", "turbo"), vmin=_num(cfg.get("vmin")),
                             vmax=_num(cfg.get("vmax")), opacity=float(cfg.get("opacity", 0.55)),

@@ -300,57 +300,8 @@ class GribSphere:
         self._usd_warmup = 2
 
     def _define_material(self) -> UsdShade.Material:
-        stage, base = self.stage, self.material_path
-        UsdGeom.Scope.Define(stage, base.GetParentPath())
-        material = UsdShade.Material.Define(stage, base)
-        if self.material == "mdl":
-            return self._define_mdl_material(material)
-        return self._define_preview_material(material)
-
-    def _define_mdl_material(self, material: UsdShade.Material) -> UsdShade.Material:
-        shader = UsdShade.Shader.Define(self.stage, self.material_path.AppendChild("Surface"))
-        shader.SetSourceAsset(Sdf.AssetPath(DATA_SHELL_MDL), "mdl")
-        shader.SetSourceAssetSubIdentifier("DataShell", "mdl")
-        shader.CreateInput("unlit", Sdf.ValueTypeNames.Bool).Set(bool(self.unlit))
-        shader.CreateInput("emissive_intensity", Sdf.ValueTypeNames.Float).Set(self.emissive_intensity)
-        shader.CreateInput("opacity_scale", Sdf.ValueTypeNames.Float).Set(1.0)
-        out = shader.CreateOutput("out", Sdf.ValueTypeNames.Token)
-        material.CreateSurfaceOutput("mdl").ConnectToSource(out)
-        material.CreateDisplacementOutput("mdl").ConnectToSource(out)
-        material.CreateVolumeOutput("mdl").ConnectToSource(out)
-        return material
-
-    def _define_preview_material(self, material: UsdShade.Material) -> UsdShade.Material:
-        stage, base = self.stage, self.material_path
-        color_reader = UsdShade.Shader.Define(stage, base.AppendChild("ColorReader"))
-        color_reader.CreateIdAttr("UsdPrimvarReader_float3")
-        color_reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set(COLOR_PRIMVAR)
-        color_reader.CreateInput("fallback", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(1.0, 0.0, 1.0))
-        color_out = color_reader.CreateOutput("result", Sdf.ValueTypeNames.Color3f)
-
-        alpha_reader = UsdShade.Shader.Define(stage, base.AppendChild("OpacityReader"))
-        alpha_reader.CreateIdAttr("UsdPrimvarReader_float")
-        alpha_reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set(OPACITY_PRIMVAR)
-        alpha_reader.CreateInput("fallback", Sdf.ValueTypeNames.Float).Set(1.0)
-        alpha_out = alpha_reader.CreateOutput("result", Sdf.ValueTypeNames.Float)
-
-        surface = UsdShade.Shader.Define(stage, base.AppendChild("Surface"))
-        surface.CreateIdAttr("UsdPreviewSurface")
-        diffuse = surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f)
-        emissive = surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f)
-        if self.unlit:
-            diffuse.Set(Gf.Vec3f(0.0))
-            emissive.ConnectToSource(color_out)
-        else:
-            diffuse.ConnectToSource(color_out)
-            emissive.Set(Gf.Vec3f(0.0))
-        surface.CreateInput("opacity", Sdf.ValueTypeNames.Float).ConnectToSource(alpha_out)
-        surface.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(0.0)
-        surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.0)
-        surface.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
-        surface.CreateInput("ior", Sdf.ValueTypeNames.Float).Set(1.0)  # no Fresnel glint / refraction
-        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
-        return material
+        return define_data_material(self.stage, self.material_path, unlit=self.unlit,
+                                    emissive_intensity=self.emissive_intensity, kind=self.material)
 
     # ---------------------------------------------------------------- per frame
     @property
@@ -452,3 +403,60 @@ class GribSphere:
             if self.layer.GetPrimAtPath(self.path):
                 self.stage.RemovePrim(self.path)
         self._writer = None
+
+
+def define_data_material(stage: Usd.Stage, path: Sdf.Path, *, unlit: bool = True,
+                         emissive_intensity: float = 1000.0, kind: str = "mdl") -> UsdShade.Material:
+    """The material that reads dataColor/dataOpacity - shared by shells and wind curves."""
+    UsdGeom.Scope.Define(stage, path.GetParentPath())
+    material = UsdShade.Material.Define(stage, path)
+    if kind == "mdl":
+        return _define_mdl_material(stage, path, material, unlit, emissive_intensity)
+    return _define_preview_material(stage, path, material, unlit)
+
+
+def _define_mdl_material(stage: Usd.Stage, base: Sdf.Path, material: UsdShade.Material,
+                         unlit: bool, emissive_intensity: float) -> UsdShade.Material:
+    shader = UsdShade.Shader.Define(stage, base.AppendChild("Surface"))
+    shader.SetSourceAsset(Sdf.AssetPath(DATA_SHELL_MDL), "mdl")
+    shader.SetSourceAssetSubIdentifier("DataShell", "mdl")
+    shader.CreateInput("unlit", Sdf.ValueTypeNames.Bool).Set(bool(unlit))
+    shader.CreateInput("emissive_intensity", Sdf.ValueTypeNames.Float).Set(float(emissive_intensity))
+    shader.CreateInput("opacity_scale", Sdf.ValueTypeNames.Float).Set(1.0)
+    out = shader.CreateOutput("out", Sdf.ValueTypeNames.Token)
+    material.CreateSurfaceOutput("mdl").ConnectToSource(out)
+    material.CreateDisplacementOutput("mdl").ConnectToSource(out)
+    material.CreateVolumeOutput("mdl").ConnectToSource(out)
+    return material
+
+def _define_preview_material(stage: Usd.Stage, base: Sdf.Path,
+                             material: UsdShade.Material, unlit: bool) -> UsdShade.Material:
+    color_reader = UsdShade.Shader.Define(stage, base.AppendChild("ColorReader"))
+    color_reader.CreateIdAttr("UsdPrimvarReader_float3")
+    color_reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set(COLOR_PRIMVAR)
+    color_reader.CreateInput("fallback", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(1.0, 0.0, 1.0))
+    color_out = color_reader.CreateOutput("result", Sdf.ValueTypeNames.Color3f)
+
+    alpha_reader = UsdShade.Shader.Define(stage, base.AppendChild("OpacityReader"))
+    alpha_reader.CreateIdAttr("UsdPrimvarReader_float")
+    alpha_reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set(OPACITY_PRIMVAR)
+    alpha_reader.CreateInput("fallback", Sdf.ValueTypeNames.Float).Set(1.0)
+    alpha_out = alpha_reader.CreateOutput("result", Sdf.ValueTypeNames.Float)
+
+    surface = UsdShade.Shader.Define(stage, base.AppendChild("Surface"))
+    surface.CreateIdAttr("UsdPreviewSurface")
+    diffuse = surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f)
+    emissive = surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f)
+    if unlit:
+        diffuse.Set(Gf.Vec3f(0.0))
+        emissive.ConnectToSource(color_out)
+    else:
+        diffuse.ConnectToSource(color_out)
+        emissive.Set(Gf.Vec3f(0.0))
+    surface.CreateInput("opacity", Sdf.ValueTypeNames.Float).ConnectToSource(alpha_out)
+    surface.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(0.0)
+    surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.0)
+    surface.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+    surface.CreateInput("ior", Sdf.ValueTypeNames.Float).Set(1.0)  # no Fresnel glint / refraction
+    material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+    return material

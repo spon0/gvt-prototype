@@ -615,6 +615,182 @@ def test_weather_layers_defaults_and_names():
         kit.restore()
 
 
+def test_vector_sequence_pairs_u_and_v():
+    from talon_defense.weather_overlay.vector import VectorSequence
+    from make_test_grib import wind_u, wind_v
+
+    uv = VectorSequence(os.path.join(DATA, "wind10m_global.grib2"),
+                        {"shortName": "10u"}, {"shortName": "10v"}, stride=1, max_points=None)
+    assert len(uv) == 2 and list(uv.hours) == [0, 6]
+    grid = uv.grid
+    for i, hour in enumerate(uv.hours):
+        u, v = uv.load(i)
+        np.testing.assert_allclose(u, wind_u(grid.lats, grid.lons, hour).reshape(-1), atol=0.01)
+        np.testing.assert_allclose(v, wind_v(grid.lats, grid.lons, hour).reshape(-1), atol=0.01)
+
+    speed = uv.component("speed")
+    assert speed.meta["units"] == "m s**-1" and len(speed) == 2 and list(speed.hours) == [0, 6]
+    u, v = uv.load(1)
+    np.testing.assert_allclose(speed.load(1), np.hypot(u, v), atol=1e-5)
+    np.testing.assert_allclose(uv.component("u").load(0), uv.load(0)[0])
+
+    # meteorological direction: a westerly (u > 0, v = 0) blows *from* 270 deg
+    direction = uv.component("direction")
+    assert direction.meta["units"] == "deg"
+    straight = np.abs(v) < 0.05
+    np.testing.assert_allclose(direction.load(1)[straight], 270.0, atol=0.5)
+    uv.close()
+
+
+def test_vector_sequence_rotates_grid_relative_components():
+    """HRRR-style grids give grid-relative u/v; they must come back earth-relative."""
+    from talon_defense.weather_overlay.vector import VectorSequence, cone_constant
+
+    path = os.path.join(DATA, "wind10m_lambert.grib2")
+    uv = VectorSequence(path, {"shortName": "u"}, {"shortName": "v"}, stride=1, max_points=None)
+    assert uv._rotation is not None and uv._rotation.lov == 262.5
+    cone = uv._rotation.cone
+    assert cone == pytest.approx(np.sin(np.radians(38.5)), rel=1e-6)  # Latin1 == Latin2
+
+    u, v = uv.load(0)                      # grid space: u = 1, v = 0 everywhere
+    lons = uv.grid.lons.reshape(-1)
+    rot = cone * np.radians((lons - 262.5 + 180) % 360 - 180)
+    np.testing.assert_allclose(u, np.cos(rot), atol=1e-3)
+    np.testing.assert_allclose(v, -np.sin(rot), atol=1e-3)
+    np.testing.assert_allclose(np.hypot(u, v), 1.0, atol=1e-3)  # rotation preserves speed
+    at_lov = np.abs(lons - 262.5) < 0.2
+    np.testing.assert_allclose(u[at_lov], 1.0, atol=2e-3)  # no rotation on the reference meridian
+
+    plain = VectorSequence(path, {"shortName": "u"}, {"shortName": "v"}, stride=1,
+                           max_points=None, rotate_to_earth=False)
+    assert plain._rotation is None
+    np.testing.assert_allclose(plain.load(0)[0], 1.0, atol=1e-3)
+    uv.close(), plain.close()
+    assert cone_constant.__doc__
+
+
+def test_wind_arrows_geometry():
+    from talon_defense.weather_overlay.arrows import POINTS_PER_ARROW, WindArrows, sample_indices
+    from talon_defense.weather_overlay.vector import VectorSequence
+
+    uv = VectorSequence(os.path.join(DATA, "wind10m_global.grib2"),
+                        {"shortName": "10u"}, {"shortName": "10v"}, stride=1, max_points=None)
+    grid = uv.grid
+    idx = sample_indices(grid, step_deg=10.0)
+    lats = grid.lats.reshape(-1)[idx]
+    assert 300 < len(idx) < 900                      # ~ equal-area 10 deg sample of a globe
+    near_pole = np.abs(lats) > 70
+    assert np.sum(near_pole) < 0.25 * len(idx), "arrows must thin out towards the poles"
+
+    stage = _stage("Z")
+    arrows = WindArrows(stage, "/World/Wind", grid, radius=64.0, step_deg=10.0, length=2.0,
+                        speed_ref=20.0, layer=stage.GetSessionLayer())
+    n = arrows.n_arrows
+    curves = UsdGeom.BasisCurves(stage.GetPrimAtPath("/World/Wind/Arrows"))
+    assert curves.GetTypeAttr().Get() == "linear"
+    assert list(curves.GetCurveVertexCountsAttr().Get()) == [POINTS_PER_ARROW] * n
+    assert len(curves.GetWidthsAttr().Get()) == n * POINTS_PER_ARROW
+    assert curves.GetWidthsInterpolation() == "vertex"
+
+    # pure eastward wind: every arrow points east and sits on the shell radius
+    east_only = np.zeros(grid.n_points, dtype=np.float32) + 20.0
+    zero = np.zeros_like(east_only)
+    points, speed = arrows.geometry(east_only, zero)
+    assert points.shape == (n * POINTS_PER_ARROW, 3) and np.allclose(speed, 20.0)
+    tail, tip = points[0::3], points[2::3]
+    centres = (tail + tip) / 2.0
+    np.testing.assert_allclose(np.linalg.norm(centres, axis=1), 64.0, atol=1e-3)
+    np.testing.assert_allclose(np.linalg.norm(tip - tail, axis=1), 2.0, atol=1e-3)  # full length at speed_ref
+    direction = (tip - tail) / np.linalg.norm(tip - tail, axis=1)[:, None]
+    lon = np.radians(grid.lons.reshape(-1)[arrows.indices])
+    east = np.stack([-np.sin(lon), np.cos(lon), np.zeros_like(lon)], axis=-1)
+    np.testing.assert_allclose(direction, east, atol=1e-3)
+
+    # slower wind draws shorter arrows, down to the floor
+    _, _ = arrows.geometry(east_only * 0.5, zero)
+    half = arrows.geometry(east_only * 0.5, zero)[0]
+    assert np.linalg.norm(half[2::3] - half[0::3], axis=1).max() == pytest.approx(1.0, abs=1e-3)
+    calm = arrows.geometry(zero, zero)[0]  # no wind = no direction: the dart collapses
+    np.testing.assert_allclose(np.linalg.norm(calm[2::3] - calm[0::3], axis=1), 0.0, atol=1e-6)
+
+    # update writes colours per point and binds the shared data material
+    style = Style(cmap="turbo", vmin=0, vmax=20, opacity=0.9)
+    arrows.update(east_only, zero, style)
+    primvars = UsdGeom.PrimvarsAPI(curves.GetPrim())
+    colors = np.array(primvars.GetPrimvar("dataColor").Get())
+    expect_rgb, expect_a = style.colorize(np.full(n, 20.0, dtype=np.float32))
+    np.testing.assert_allclose(colors, np.repeat(expect_rgb, POINTS_PER_ARROW, axis=0), atol=1e-6)
+    np.testing.assert_allclose(np.array(primvars.GetPrimvar("dataOpacity").Get()),
+                               np.repeat(expect_a, POINTS_PER_ARROW), atol=1e-6)
+    mat, _ = UsdShade.MaterialBindingAPI(curves.GetPrim()).ComputeBoundMaterial()
+    assert mat.ComputeSurfaceSource("mdl")[0].GetSourceAssetSubIdentifier("mdl") == "DataShell"
+    assert stage.GetRootLayer().GetPrimAtPath("/World/Wind") is None
+    uv.close()
+
+
+def test_add_wind_makes_shell_and_arrows_sharing_one_decode():
+    from talon_defense.weather_overlay import WeatherLayers
+
+    kit = _FakeKit()
+    try:
+        stage = _stage("Z")
+        w = WeatherLayers(stage, base_radius=64.0, separation=0.5, fractional_cutout=False,
+                          max_upload_hz=None, loop=False)  # so seek(6 h) is the end, not a wrap
+        made = w.add_wind("wind10m", os.path.join(DATA, "wind10m_global.grib2"),
+                          {"shortName": "10u"}, {"shortName": "10v"},
+                          cmap="viridis", vmin=0, vmax=30, step_deg=10.0, stride=1)
+        assert set(made) == {"speed", "arrows"} and list(w.layers) == ["wind10m", "wind10m_arrows"]
+        shell, arrows = made["speed"], made["arrows"]
+        assert shell.sequence.vector is arrows.sequence, "one decode feeds both"
+        assert (shell.sphere.radius, arrows.arrows.radius) == (64.0, 64.5)
+        assert stage.GetPrimAtPath("/World/Weather/wind10m/Shell")
+        assert stage.GetPrimAtPath("/World/Weather/wind10m_arrows/Arrows")
+        assert arrows.units == "m s**-1"
+
+        for i in range(len(arrows.sequence)):
+            arrows.sequence.load(i)
+        w.start(play=False)
+        w.seek(3.0)  # half way between the 0 h and 6 h frames
+        u0, v0 = arrows.sequence.load(0)
+        u1, v1 = arrows.sequence.load(1)
+        # the shell blends the scalar speed between steps; the arrows blend u/v and then
+        # take the magnitude, so mid-step they differ slightly (and never by much)
+        expect_speed = 0.5 * (np.hypot(u0, v0) + np.hypot(u1, v1))
+        assert not np.allclose(expect_speed, np.hypot(0.5 * (u0 + u1), 0.5 * (v0 + v1)))
+        shown = np.array(UsdGeom.PrimvarsAPI(stage.GetPrimAtPath("/World/Weather/wind10m/Shell"))
+                         .GetPrimvar("dataColor").Get())
+        np.testing.assert_allclose(shown, shell.style.colorize(expect_speed)[0], atol=1e-6)
+        arrow_colors = np.array(UsdGeom.PrimvarsAPI(stage.GetPrimAtPath("/World/Weather/wind10m_arrows/Arrows"))
+                                .GetPrimvar("dataColor").Get())
+        assert len(arrow_colors) == arrows.arrows.n_arrows * 3
+
+        # on a data step both representations land on exactly the same speeds
+        w.seek(6.0)
+        shown = np.array(UsdGeom.PrimvarsAPI(stage.GetPrimAtPath("/World/Weather/wind10m/Shell"))
+                         .GetPrimvar("dataColor").Get())
+        np.testing.assert_allclose(shown, shell.style.colorize(np.hypot(u1, v1))[0], atol=1e-6)
+        np.testing.assert_allclose(arrows.arrows.geometry(u1, v1)[1],
+                                   np.hypot(u1, v1).reshape(-1)[arrows.arrows.indices], atol=1e-5)
+
+        # both behave like any other layer for the panel and toggling
+        arrows.set_visible(False)
+        assert UsdGeom.Imageable(stage.GetPrimAtPath("/World/Weather/wind10m_arrows")).ComputeVisibility() == "invisible"
+        assert w.visible_names == ["wind10m"]
+        arrows.set_opacity_scale(0.5)
+        shader = UsdShade.Shader(stage.GetPrimAtPath("/World/Weather/wind10m_arrows/Looks/DataShell/Surface"))
+        assert shader.GetInput("opacity_scale").Get() == pytest.approx(0.5)
+
+        # closing one layer must not stop the decode the other still needs
+        w.remove("wind10m_arrows")
+        assert arrows.sequence.u._pool is not None
+        w.seek(6.0)
+        assert shell.is_valid() and shell._last_key == (1, 0.0)
+        w.close()
+        assert arrows.sequence.u._pool is None
+    finally:
+        kit.restore()
+
+
 def test_extension_autostart_layers_from_settings():
     """`layers` in extension.toml -> one shell per entry, one manager, shared clock."""
     import asyncio

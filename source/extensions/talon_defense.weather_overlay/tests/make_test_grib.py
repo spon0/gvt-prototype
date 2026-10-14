@@ -59,6 +59,78 @@ def write_regular_ll(path: str, *, step_deg: float, hours: list[int], north_to_s
                 eccodes.codes_release(gid)
 
 
+def wind_u(lat: np.ndarray, lon: np.ndarray, hour: float) -> np.ndarray:
+    """Eastward component (m/s): a zonal jet that strengthens with hour."""
+    return (20.0 + hour) * np.cos(np.radians(lat)) ** 2
+
+
+def wind_v(lat: np.ndarray, lon: np.ndarray, hour: float) -> np.ndarray:
+    """Northward component (m/s): a wave in longitude."""
+    return 8.0 * np.sin(np.radians(2.0 * lon - 15.0 * hour))
+
+
+def write_wind_regular_ll(path: str, *, step_deg: float = 2.0, hours: list[int] = (0, 6)) -> None:
+    """u and v messages (10 m wind) per valid time on a global lat/lon grid."""
+    ni, nj = int(round(360 / step_deg)), int(round(180 / step_deg)) + 1
+    lats = np.linspace(90, -90, nj)
+    lon2, lat2 = np.meshgrid(np.arange(ni) * step_deg, lats)
+    with open(path, "wb") as f:
+        for hour in hours:
+            for number, values in ((2, wind_u(lat2, lon2, hour)), (3, wind_v(lat2, lon2, hour))):
+                gid = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+                try:
+                    for key, value in [
+                        ("Ni", ni), ("Nj", nj), ("latitudeOfFirstGridPointInDegrees", 90.0),
+                        ("longitudeOfFirstGridPointInDegrees", 0.0),
+                        ("latitudeOfLastGridPointInDegrees", -90.0),
+                        ("longitudeOfLastGridPointInDegrees", float(360 - step_deg)),
+                        ("iDirectionIncrementInDegrees", step_deg),
+                        ("jDirectionIncrementInDegrees", step_deg), ("jScansPositively", 0),
+                        ("discipline", 0), ("parameterCategory", 2), ("parameterNumber", number),
+                        ("typeOfFirstFixedSurface", 103), ("scaleFactorOfFirstFixedSurface", 0),
+                        ("scaledValueOfFirstFixedSurface", 10),
+                        ("dataDate", 20260922), ("dataTime", 0), ("stepUnits", 1),
+                        ("forecastTime", hour), ("packingType", "grid_simple"), ("bitsPerValue", 16),
+                    ]:
+                        eccodes.codes_set(gid, key, value)
+                    eccodes.codes_set_values(gid, values.ravel())
+                    eccodes.codes_write(gid, f)
+                finally:
+                    eccodes.codes_release(gid)
+
+
+def write_wind_lambert(path: str, *, grid_relative: bool = True) -> None:
+    """u/v on a Lambert grid, flagged grid-relative so the rotation path is exercised.
+
+    u is set to 1 and v to 0 everywhere *in grid space*, so after rotation the
+    earth-relative components must be (cos(rot), -sin(rot)) with rot = n*(lon - LoV).
+    """
+    with open(path, "wb") as f:
+        for number, constant in ((2, 1.0), (3, 0.0)):
+            gid = eccodes.codes_grib_new_from_samples("GRIB2")
+            try:
+                eccodes.codes_set(gid, "gridDefinitionTemplateNumber", 30)
+                for key, value in [("Nx", 120), ("Ny", 80),
+                                   ("latitudeOfFirstGridPointInDegrees", 21.138123),
+                                   ("longitudeOfFirstGridPointInDegrees", 237.280472),
+                                   ("LaDInDegrees", 38.5), ("LoVInDegrees", 262.5),
+                                   ("DxInMetres", 45000.0), ("DyInMetres", 45000.0),
+                                   ("Latin1InDegrees", 38.5), ("Latin2InDegrees", 38.5),
+                                   ("jScansPositively", 1), ("shapeOfTheEarth", 6),
+                                   ("uvRelativeToGrid", 1 if grid_relative else 0),
+                                   ("discipline", 0), ("parameterCategory", 2),
+                                   ("parameterNumber", number),
+                                   ("typeOfFirstFixedSurface", 103),
+                                   ("scaledValueOfFirstFixedSurface", 10),
+                                   ("dataDate", 20260922), ("dataTime", 1200),
+                                   ("packingType", "grid_simple"), ("bitsPerValue", 16)]:
+                    eccodes.codes_set(gid, key, value)
+                eccodes.codes_set_values(gid, np.full(120 * 80, constant))
+                eccodes.codes_write(gid, f)
+            finally:
+                eccodes.codes_release(gid)
+
+
 def write_lambert(path: str) -> None:
     """HRRR-like Lambert conformal CONUS patch at 30 km (HRRR itself is 3 km, 1799x1059); value = 2*lat."""
     gid = eccodes.codes_grib_new_from_samples("GRIB2")
@@ -91,6 +163,8 @@ def main(out: str) -> None:
     write_regular_ll(multi, step_deg=1.0, hours=[0, 6, 12], north_to_south=False,
                      short_name_params=(0, 1, 3, 200, 0), append=True)  # PWAT-like
     write_lambert(os.path.join(out, "lambert_conus.grib2"))
+    write_wind_regular_ll(os.path.join(out, "wind10m_global.grib2"))
+    write_wind_lambert(os.path.join(out, "wind10m_lambert.grib2"))
     print("wrote", sorted(os.listdir(out)))
 
 

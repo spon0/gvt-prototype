@@ -22,14 +22,22 @@ import urllib.request
 
 FILTER_URL = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl"
 
-# name -> (NOMADS var, NOMADS level, ecCodes select for GribSequence)
+# name -> (NOMADS vars, NOMADS level, ecCodes select, [second select for v])
+# Wind presets pull both components into one file per forecast hour, which is what
+# VectorSequence / WeatherLayers.add_wind expects.
 PRESETS = {
-    "t2m": ("TMP", "2_m_above_ground", {"shortName": "2t"}),
-    "pwat": ("PWAT", "entire_atmosphere_(considered_as_a_single_layer)", {"shortName": "pwat"}),
-    "t850": ("TMP", "850_mb", {"shortName": "t", "level": 850}),
-    "rh700": ("RH", "700_mb", {"shortName": "r", "level": 700}),
-    "prmsl": ("PRMSL", "mean_sea_level", {"shortName": "prmsl"}),
-    "tcdc": ("TCDC", "entire_atmosphere", {"shortName": "tcdc"})
+    "t2m": (("TMP",), "2_m_above_ground", {"shortName": "2t"}),
+    "pwat": (("PWAT",), "entire_atmosphere_(considered_as_a_single_layer)", {"shortName": "pwat"}),
+    "t850": (("TMP",), "850_mb", {"shortName": "t", "level": 850}),
+    "rh700": (("RH",), "700_mb", {"shortName": "r", "level": 700}),
+    "prmsl": (("PRMSL",), "mean_sea_level", {"shortName": "prmsl"}),
+    "tcdc": (("TCDC",), "entire_atmosphere", {"shortName": "tcdc"}),
+    "wind10m": (("UGRD", "VGRD"), "10_m_above_ground",
+                {"shortName": "10u"}, {"shortName": "10v"}),
+    "wind250": (("UGRD", "VGRD"), "250_mb",
+                {"shortName": "u", "level": 250}, {"shortName": "v", "level": 250}),
+    "wind850": (("UGRD", "VGRD"), "850_mb",
+                {"shortName": "u", "level": 850}, {"shortName": "v", "level": 850}),
 }
 
 
@@ -48,10 +56,13 @@ def parse_hours(spec: str) -> list[int]:
     return [int(x) for x in spec.split(",")]
 
 
-def build_url(date: str, cycle: str, fhour: int, var: str, level: str,
+def build_url(date: str, cycle: str, fhour: int, variables: tuple[str, ...] | str, level: str,
               bbox: tuple[float, float, float, float] | None) -> str:
+    if isinstance(variables, str):
+        variables = (variables,)
     lev_key = "lev_" + level.replace("(", r"\(").replace(")", r"\)")
-    params = [("file", f"gfs.t{cycle}z.pgrb2.0p25.f{fhour:03d}"), (lev_key, "on"), (f"var_{var}", "on")]
+    params = [("file", f"gfs.t{cycle}z.pgrb2.0p25.f{fhour:03d}"), (lev_key, "on")]
+    params += [(f"var_{v}", "on") for v in variables]
     if bbox:
         left, right, top, bottom = bbox
         params += [("subregion", ""), ("leftlon", left), ("rightlon", right),
@@ -76,24 +87,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--delay", type=float, default=1.0, help="seconds between requests (be kind to NOMADS)")
     args = p.parse_args(argv)
 
-    var, level, select = PRESETS[args.preset]
-    var, level = args.var or var, args.level or level
+    preset = PRESETS[args.preset]
+    variables, level, select = preset[0], preset[1], preset[2]
+    if len(preset) > 3:  # wind: separate selects for u and v
+        select = {"select_u": preset[2], "select_v": preset[3]}
+    variables = (args.var,) if args.var else variables
+    level = args.level or level
     date, cycle = args.date, args.cycle
     if not date or not cycle:
         d, c = latest_cycle()
         date, cycle = date or d, cycle or c
-    tag = args.preset if not (args.var or args.level) else f"{var}_{level}".replace("(", "").replace(")", "")
+    tag = (args.preset if not (args.var or args.level)
+           else f"{'_'.join(variables)}_{level}".replace("(", "").replace(")", ""))
     os.makedirs(args.out, exist_ok=True)
 
     hours = parse_hours(args.hours)
-    print(f"GFS {date} {cycle}Z  {var} @ {level}  {len(hours)} file(s) -> {os.path.abspath(args.out)}")
+    print(f"GFS {date} {cycle}Z  {'+'.join(variables)} @ {level}  {len(hours)} file(s) "
+          f"-> {os.path.abspath(args.out)}")
     ok = 0
     for i, fh in enumerate(hours):
         dest = os.path.join(args.out, f"gfs.{date}.t{cycle}z.{tag}.f{fh:03d}.grib2")
         if os.path.exists(dest) and os.path.getsize(dest) > 0:
             ok += 1
             continue
-        url = build_url(date, cycle, fh, var, level, tuple(args.bbox) if args.bbox else None)
+        url = build_url(date, cycle, fh, variables, level, tuple(args.bbox) if args.bbox else None)
         for attempt in range(3):
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "gvt-grib-sphere/0.1"})
@@ -116,9 +133,14 @@ def main(argv: list[str] | None = None) -> int:
         if i < len(hours) - 1:
             time.sleep(args.delay)
 
-    sel = select if not (args.var or args.level) else "{...}  (run inventory() on a file to pick keys)"
-    print(f"{ok}/{len(hours)} files.  In Kit:\n"
-          f"  start(r\"{os.path.abspath(args.out)}/*.{tag}.*.grib2\", {sel})")
+    glob = f"{os.path.abspath(args.out)}/*.{tag}.*.grib2"
+    if isinstance(select, dict) and "select_u" in select:
+        call = f'  w.add_wind("{args.preset}", r"{glob}", {select["select_u"]}, {select["select_v"]})'
+    elif args.var or args.level:
+        call = f'  w.add("{tag}", r"{glob}", {{...}})   # run inventory() on a file to pick keys'
+    else:
+        call = f'  w.add("{args.preset}", r"{glob}", {select})'
+    print(f"{ok}/{len(hours)} files.  In Kit:\n{call}")
     return 0 if ok else 1
 
 

@@ -36,7 +36,7 @@ from .camera_control import CameraControl
 from .earth import Earth
 from .sun import Sun
 
-from talon_defense.weather_overlay import WeatherLayers, OpacityRamp, open_panel
+from talon_defense.weather_overlay import WeatherLayers, OpacityRamp, open_panel, fetch_gfs
 
 # Any class derived from `omni.ext.IExt` in top level module (defined in
 # `python.modules` of `extension.toml`) will be instantiated when extension
@@ -182,11 +182,28 @@ class GvtManager(omni.ext.IExt):
         )
 
     def _demo_weather(self, stage):
-        w = WeatherLayers(base_radius=66.0, separation=0.1, hours_per_second=4, unlit=False)
-        w.add("pwat", "C:/data/gfs/9_24_2026/*.pwat.*.grib2", {"shortName": "pwat"},
+        # Make a session directory in C:\data\gfs
+        import uuid
+        sessionDir = os.path.join('C:/', 'data', 'gfs', str(uuid.uuid4()))
+        os.makedirs(sessionDir, exist_ok=True)
+
+        # Download demo weather features
+
+        data_collectors = [
+            fetch_gfs.FetchGFS("pwat", out=sessionDir),
+            fetch_gfs.FetchGFS("tcdc", out=sessionDir),
+            fetch_gfs.FetchGFS("wind10m", out=sessionDir)
+        ]
+        for dc in data_collectors:
+            dc.fetch()
+
+        w = WeatherLayers(base_radius=66.0, separation=0.1, hours_per_second=0.5, unlit=False)
+        w.add("pwat", f"{sessionDir}/*.pwat.*.grib2", {"shortName": "pwat"},
             cmap="turbo", opacity_ramp=[20, 60, 0.0, 0.15])
-        w.add("tcdc", "C:/data/gfs/9_24_2026/*.tcdc.*.grib2", {"shortName": "tcc"},
+        w.add("tcdc", f"{sessionDir}/*.tcdc.*.grib2", {"shortName": "tcc"},
             cmap="white", opacity_ramp=[0, 100, 0.0, 0.15])
+        w.add_wind("wind10m", f"{sessionDir}/*.wind10m.*.grib2",
+           {"shortName": "10u"}, {"shortName": "10v"}, vmin=0, vmax=40, step_deg=0.5, length=1.2, speed_ref=2, mode="arrows")
         w.start(); open_panel(w)
 
     def on_shutdown(self):
