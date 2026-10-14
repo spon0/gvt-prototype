@@ -32,7 +32,7 @@ w.add("pwat", "C:/data/gfs/*.pwat.*.grib2", {"shortName": "pwat"},
 w.add("t2m", "C:/data/gfs/*.t2m.*.grib2", {"shortName": "2t"},
       cmap="coolwarm", vmin=240, vmax=310, opacity=0.35)
 w.start()
-open_panel(w)          # window with per-layer toggles + time scrubber
+open_panel(w)          # window with per-layer toggles (no transport: see below)
 ```
 
 `tools/fetch_gfs.py --preset pwat --hours 0-120:3 --out C:/data/gfs` downloads GFS
@@ -60,7 +60,7 @@ grid and update rate.
 | `w.set_all_visible(False)` | hide the whole overlay at the parent prim |
 | `w["t2m"].set_active(False)` | drop the prim entirely: frees renderer memory, slow to come back |
 | `w["t2m"].set_opacity_scale(0.4)` | fade a layer without re-uploading (MDL material) |
-| `w.play()` / `w.pause()` / `w.seek(24)` / `w.seek_time(dt)` | shared clock |
+| `w.play()` / `w.pause()` / `w.seek(24)` / `w.seek_time(dt)` | shared clock (from script; the panel has no transport) |
 
 **One clock, absolute time.** Layers are aligned on valid time, not on frame index, so
 variables from different runs or with different step lengths always show the same
@@ -105,6 +105,67 @@ and they share a single decode, so u and v are read once.
 Get the data with `python tools/fetch_gfs.py --preset wind10m --hours 0-48:3 --out
 C:/data/gfs` (also `wind250` for the jet stream, `wind850`); each file holds both
 components for one forecast hour.
+
+## Following a host simulation clock
+
+The layers can take their time from the app's own simulation clock instead of wall
+time, so the weather, the sun and anything else on that clock always show the same
+instant:
+
+```python
+w = WeatherLayers(base_radius=66.0, separation=0.1, unlit=False,
+                  clock="simulation", sim_clock=gvt_manager)   # or w.sync_to_simulation(gvt_manager)
+```
+
+`sim_clock` is the object that owns the clock. It needs `get_simulation_event_stream()`
+and one of `get_simulation_utc_datetime()`, `get_current_datetime()` or a `utc_datetime`
+attribute - the same shape `sun.py` already consumes. A plain callable returning a UTC
+datetime works too (then the layers tick on the app update event instead of the stream).
+Subscription is by event type, defaulting to the type named `gvt.SIMULATION_TIME_UPDATED`,
+so nothing is imported from the host app (which imports this one).
+
+- Data time is matched to simulation time **absolutely**, by valid time - not as an
+  offset from when playback started. `sim_offset_hours` shifts it if the run on disk
+  doesn't cover the simulated instant.
+- Outside the data's time range the layers hold the nearest frame, and `loop` defaults
+  to `False` on a simulation clock, since a real timeline shouldn't wrap.
+- `pause()` detaches from the host clock and holds the weather where it is; `play()`
+  re-attaches. In the panel that is the **Follow the simulation clock** checkbox.
+- Naive datetimes from a host are read as UTC rather than raising.
+
+**Where the transport lives.** Time belongs to the host, so the Weather Layers panel
+has no play/pause, speed or date controls: it shows which instant is on screen and
+whether this overlay is following. One transport (in the GVT app, the viewport clock
+overlay) moves the weather, the sun and anything else on that clock together, instead
+of each overlay carrying a timeline that can drift out of step.
+
+`sim_clock.SimClock` is the adapter that makes that two-way, for a panel of your own:
+
+```python
+from talon_defense.weather_overlay.sim_clock import SimClock
+
+clock = SimClock(gvt_manager)
+clock.now(); clock.scale; clock.paused            # read
+clock.set_now(dt); clock.set_scale(1000); clock.toggle_paused()
+clock.shift(hours=1); clock.describe_scale()      # -> "16.7 min/s"
+clock.can_set_now / can_set_scale / can_pause     # grey out what a host can't do
+```
+
+It speaks the named setters (`set_simulation_utc_datetime`, `set_simulation_time_scale`,
+`set_simulation_paused`), a bare `utc_datetime` / `_time_scale` / `_sim_paused` attribute,
+or a `time_controller` sub-object - whichever the host has - and writing a bare attribute
+pushes `SIMULATION_TIME_UPDATED` so the other followers hear about it.
+
+From the settings, name the provider instead of passing an object:
+
+```toml
+exts."talon_defense.weather_overlay".clock = "simulation"
+exts."talon_defense.weather_overlay".sim_clock_module = "talon_defense.geospatial_virtual_testbed_viewer_ext.extension"
+exts."talon_defense.weather_overlay".sim_clock_getter = "get_sim_manager"
+```
+
+It is resolved lazily by name; if it can't be found the extension logs and falls back to
+the wall clock rather than failing to start.
 
 ## Settings (config/extension.toml)
 

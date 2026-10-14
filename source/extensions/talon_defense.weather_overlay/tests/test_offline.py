@@ -791,6 +791,266 @@ def test_add_wind_makes_shell_and_arrows_sharing_one_decode():
         kit.restore()
 
 
+class _FakeSimClock:
+    """Stands in for GvtManager: a UTC datetime plus a carb-style event stream."""
+
+    EVENT_TYPE = 4242
+
+    def __init__(self, start):
+        self.utc = start
+        self.subscribers = []
+
+        outer = self
+
+        class Stream:
+            def create_subscription_to_pop_by_type(self, event_type, fn, name=None, **_):
+                assert event_type == _FakeSimClock.EVENT_TYPE
+                outer.subscribers.append(fn)
+                return types.SimpleNamespace(unsubscribe=lambda: outer.subscribers.remove(fn))
+
+        self._stream = Stream()
+
+    def get_simulation_event_stream(self):
+        return self._stream
+
+    def get_simulation_utc_datetime(self):
+        return self.utc
+
+    def advance(self, **delta):
+        import datetime as dt
+
+        self.utc += dt.timedelta(**delta)
+        for fn in list(self.subscribers):
+            fn(types.SimpleNamespace(type=self.EVENT_TYPE, payload={}))
+
+
+def test_layers_follow_a_simulation_clock():
+    import datetime as dt
+
+    from talon_defense.weather_overlay import WeatherLayers
+
+    kit = _FakeKit()
+    try:
+        stage = _stage("Z")
+        # the GRIB test data is valid 2026-09-22 00Z..12Z; start the sim inside that
+        sim = _FakeSimClock(dt.datetime(2026, 9, 22, 2, 0, tzinfo=dt.timezone.utc))
+        w = WeatherLayers(stage, fractional_cutout=False, max_upload_hz=None,
+                          clock="simulation", sim_clock=sim, sim_event_type=_FakeSimClock.EVENT_TYPE)
+        assert w.loop is False and w.follows_simulation  # a sim timeline holds its ends
+        layer = w.add("pwat", os.path.join(DATA, "multi_1deg_s2n.grib2"), {"shortName": "pwat"})
+        for i in range(len(layer.sequence)):
+            layer.sequence.load(i)
+
+        w.start()
+        assert len(kit.observers) == 0, "no app-update subscription: the sim stream drives it"
+        assert len(sim.subscribers) == 1
+        assert w.current_time == sim.utc                      # data time == simulation time
+        assert layer._last_key == (0, 0.333)  # between the 00Z and 06Z frames (key rounds w)
+
+        sim.advance(hours=4)                                  # 06Z: exactly on a frame
+        assert w.current_time == dt.datetime(2026, 9, 22, 6, tzinfo=dt.timezone.utc)
+        assert layer._last_key == (1, 0.0)
+
+        sim.advance(hours=9)                                  # past the data: hold the last frame
+        assert w.hours == pytest.approx(15.0) and layer._last_key == (2, 0.0)
+        sim.advance(hours=-18)                                # before it: hold the first
+        assert w.hours == pytest.approx(-3.0) and layer._last_key == (0, 0.0)
+
+        # Pause holds the weather while the host's clock keeps running
+        sim.advance(hours=12)
+        assert w.hours == pytest.approx(9.0)
+        w.pause()
+        sim.advance(hours=3)
+        assert w.hours == pytest.approx(9.0) and sim.utc.hour == 12
+        w.play()
+        sim.advance(hours=0)
+        assert w.hours == pytest.approx(12.0)
+
+        # an offset shifts data time against simulation time
+        w.sim_offset_hours = -6.0
+        sim.advance(hours=0)
+        assert w.hours == pytest.approx(6.0)
+
+        # naive datetimes from a host are treated as UTC rather than blowing up
+        sim.utc = dt.datetime(2026, 9, 22, 4, 0)
+        w.sim_offset_hours = 0.0
+        sim.advance(hours=0)
+        assert w.hours == pytest.approx(4.0)
+
+        w.close()
+        assert sim.subscribers == []
+    finally:
+        kit.restore()
+
+
+def test_sync_to_simulation_switches_an_existing_manager():
+    import datetime as dt
+
+    from talon_defense.weather_overlay import WeatherLayers
+
+    kit = _FakeKit()
+    try:
+        stage = _stage("Z")
+        w = WeatherLayers(stage, fractional_cutout=False, max_upload_hz=None, hours_per_second=6.0)
+        w.add("demo", None)
+        w.start()
+        assert len(kit.observers) == 1 and w.clock == "wall" and w.loop is True
+
+        sim = _FakeSimClock(dt.datetime(2026, 1, 1, 5, 0, tzinfo=dt.timezone.utc))
+        w.sync_to_simulation(sim, event_type=_FakeSimClock.EVENT_TYPE, offset_hours=1.0)
+        assert kit.observers == [] and len(sim.subscribers) == 1  # swapped over, not doubled
+        assert w.clock == "simulation" and w.loop is False and w.playing
+        sim.advance(hours=0)
+        assert w.hours == pytest.approx(6.0)  # epoch is 2026-01-01 00Z + 5 h + 1 h offset
+        w.close()
+    finally:
+        kit.restore()
+
+
+def test_simulation_clock_without_a_source_falls_back():
+    from talon_defense.weather_overlay import WeatherLayers
+
+    kit = _FakeKit()
+    try:
+        w = WeatherLayers(_stage(), fractional_cutout=False, clock="simulation")
+        w.add("demo", None)
+        w.start()
+        assert w.clock == "wall" and len(kit.observers) == 1  # logged, then carried on
+        w.close()
+    finally:
+        kit.restore()
+
+
+def test_sim_clock_adapter_reads_every_host_spelling():
+    import datetime as dt
+
+    from talon_defense.weather_overlay.sim_clock import SimClock
+
+    when = dt.datetime(2026, 3, 4, 5, 6, tzinfo=dt.timezone.utc)
+    hosts = [
+        types.SimpleNamespace(get_simulation_utc_datetime=lambda: when),
+        types.SimpleNamespace(get_current_datetime=lambda: when),
+        types.SimpleNamespace(utc_datetime=when),
+        lambda: when,                                   # a plain callable clock
+    ]
+    for host in hosts:
+        assert SimClock(host).now() == when, host
+        assert SimClock(host)                           # truthy: a usable clock
+
+    # a naive datetime is read as UTC instead of raising on later arithmetic
+    naive = types.SimpleNamespace(utc_datetime=dt.datetime(2026, 3, 4, 5, 6))
+    assert SimClock(naive).now() == when
+
+    for empty in (None, types.SimpleNamespace(), types.SimpleNamespace(utc_datetime="soon")):
+        assert SimClock(empty).now() is None and not SimClock(empty)
+
+
+def test_sim_clock_adapter_writes_through_to_the_host():
+    import datetime as dt
+
+    from talon_defense.weather_overlay.sim_clock import SimClock
+
+    class Manager:
+        """The host this was written for: GvtManager's named setters."""
+
+        def __init__(self):
+            self.utc = dt.datetime(2026, 5, 1, tzinfo=dt.timezone.utc)
+            self._time_scale = 1000.0
+            self._paused = False
+
+        def get_simulation_utc_datetime(self):
+            return self.utc
+
+        def set_simulation_utc_datetime(self, when):
+            self.utc = when
+
+        def get_simulation_time_scale(self):
+            return self._time_scale
+
+        def set_simulation_time_scale(self, scale):
+            self._time_scale = max(0.0, float(scale))
+
+        def is_simulation_paused(self):
+            return self._paused
+
+        def set_simulation_paused(self, paused):
+            self._paused = bool(paused)
+
+    manager = Manager()
+    clock = SimClock(manager)
+    assert clock.can_set_now and clock.can_set_scale and clock.can_pause
+
+    assert clock.set_now(dt.datetime(2026, 6, 1, 12))          # naive in, UTC out
+    assert manager.utc == dt.datetime(2026, 6, 1, 12, tzinfo=dt.timezone.utc)
+    assert clock.shift(hours=3) and manager.utc.hour == 15
+
+    assert clock.scale == 1000.0 and clock.describe_scale() == "16.7 min/s"
+    clock.set_scale(-5)                                        # clamped, never negative time
+    assert manager._time_scale == 0.0 and clock.describe_scale() == "stopped"
+    clock.set_scale(2)
+    assert clock.describe_scale() == "2x"
+    clock.set_scale(7200)
+    assert clock.describe_scale() == "2.0 h/s"
+
+    assert clock.paused is False
+    assert clock.toggle_paused() is True and manager._paused is True
+    clock.set_paused(False)
+    assert clock.paused is False
+
+    # a host with the attributes but none of the setters: written directly
+    plain = types.SimpleNamespace(utc_datetime=dt.datetime(2026, 5, 1, tzinfo=dt.timezone.utc),
+                                  _time_scale=60.0, _sim_paused=False)
+    plain_clock = SimClock(plain)
+    assert plain_clock.can_set_now and plain_clock.can_set_scale and plain_clock.can_pause
+    assert plain_clock.set_now(dt.datetime(2026, 5, 2, tzinfo=dt.timezone.utc))
+    assert plain.utc_datetime.day == 2
+    assert plain_clock.set_scale(120) and plain._time_scale == 120.0
+    assert plain_clock.set_paused(True) and plain._sim_paused is True
+    assert plain_clock.describe_scale() == "2.0 min/s"
+
+    # and a read-only host reports what it can't do rather than failing
+    frozen = SimClock(types.SimpleNamespace(get_current_datetime=lambda: dt.datetime(2026, 5, 1)))
+    assert not frozen.can_set_now and not frozen.can_set_scale and not frozen.can_pause
+    assert frozen.set_now(dt.datetime(2026, 5, 2)) is False
+    assert frozen.set_scale(10) is False and frozen.set_paused(True) is False
+    assert frozen.scale == 1.0 and frozen.paused is False and frozen.event_stream() is None
+
+
+def test_sim_clock_adapter_drives_a_time_controller():
+    """A host that keeps its clock in a sub-object (their SimulationTimeController shape)."""
+    import datetime as dt
+
+    from talon_defense.weather_overlay.sim_clock import SimClock
+
+    calls: list[tuple] = []
+
+    class Controller:
+        _is_running = False
+        _time_scale = 10.0
+
+        def set_time(self, *args):
+            calls.append(("set_time", args))
+
+        def set_time_scale(self, scale):
+            calls.append(("set_time_scale", scale))
+
+        def play(self):
+            calls.append(("play",))
+
+        def pause(self):
+            calls.append(("pause",))
+
+    host = types.SimpleNamespace(get_current_datetime=lambda: dt.datetime(2026, 7, 8, 9, 10, 11),
+                                time_controller=Controller())
+    clock = SimClock(host)
+    assert clock.can_set_now and clock.can_set_scale and clock.can_pause
+    assert clock.scale == 10.0 and clock.paused is True       # not running == paused
+
+    assert clock.set_now(dt.datetime(2026, 7, 9, 1, 2, 3))
+    assert clock.set_scale(30) and clock.set_paused(False)
+    assert calls == [("set_time", (2026, 7, 9, 1, 2, 3)), ("set_time_scale", 30.0), ("play",)]
+
+
 def test_extension_autostart_layers_from_settings():
     """`layers` in extension.toml -> one shell per entry, one manager, shared clock."""
     import asyncio

@@ -1,7 +1,12 @@
-"""omni.ui panel for WeatherLayers: per-layer toggles, opacity, and a shared time scrubber.
+"""omni.ui panel for WeatherLayers: the layers themselves - visibility, opacity, colormap.
 
     from talon_defense.weather_overlay import open_panel
     open_panel()          # uses the running manager (weather_layers())
+
+Time is deliberately NOT controlled here. On a simulation clock the host app owns
+the transport (play/pause, speed, date), so this panel only shows which instant the
+data is on and offers a Follow/Hold switch for detaching one overlay from it. With
+the wall clock the manager's own play()/pause()/seek() still work from script.
 """
 from __future__ import annotations
 
@@ -26,8 +31,7 @@ class WeatherPanel:
             raise RuntimeError("No WeatherLayers manager: create one, or pass it in")
         self._syncing = False
         self._time_label: Any = None
-        self._time_slider_model: Any = None
-        self._play_button: Any = None
+        self._follow_model: Any = None
         self._rows: dict[str, dict[str, Any]] = {}
         self.window = ui.Window(WINDOW_TITLE, width=width, height=height)
         self.window.frame.set_build_fn(self._build)
@@ -39,7 +43,7 @@ class WeatherPanel:
     def _build(self) -> None:
         self._rows.clear()
         with ui.VStack(spacing=6, height=0):
-            self._build_transport()
+            self._build_status()
             ui.Separator(height=6)
             if not self.manager.layers:
                 ui.Label("No layers. Add one with WeatherLayers.add(...)", alignment=ui.Alignment.CENTER)
@@ -51,22 +55,27 @@ class WeatherPanel:
                 ui.Button("Hide all", clicked_fn=lambda: self._all(False))
                 ui.Button("Rebuild", clicked_fn=self.rebuild)
 
-    def _build_transport(self) -> None:
+    def _build_status(self) -> None:
+        """What the data is showing, and whether it tracks the host clock."""
+        follow = self.manager.follows_simulation
         with ui.HStack(height=24, spacing=6):
-            self._play_button = ui.Button("Pause" if self.manager.playing else "Play", width=70,
-                                          clicked_fn=self._toggle_play)
-            self._time_label = ui.Label(self._time_text(), width=210)
-            ui.Label("h/s", width=24)
-            rate = ui.FloatDrag(min=0.0, max=240.0, step=0.5, width=60)
-            rate.model.set_value(self.manager.hours_per_second)
-            rate.model.add_value_changed_fn(
-                lambda m: setattr(self.manager, "hours_per_second", max(0.0, m.get_value_as_float())))
+            ui.Label("Showing", width=56)
+            self._time_label = ui.Label(self._time_text(), width=230,
+                                        tooltip="Valid time of the data on screen")
         with ui.HStack(height=24, spacing=6):
-            ui.Label("Time", width=40)
-            slider = ui.FloatSlider(min=0.0, max=max(self.manager.span_hours, 1e-6), step=0.1)
-            self._time_slider_model = slider.model
-            self._time_slider_model.set_value(self.manager.hours)
-            self._time_slider_model.add_value_changed_fn(self._on_time_slider)
+            if follow:
+                checkbox = ui.CheckBox(width=20)
+                checkbox.model.set_value(self.manager.playing)
+                checkbox.model.add_value_changed_fn(
+                    lambda m: self._set_follow(m.get_value_as_bool()))
+                self._follow_model = checkbox.model
+                ui.Label("Follow the simulation clock", width=0,
+                         tooltip="Off holds the weather at the current instant while the "
+                                 "simulation keeps running. Time, speed and date live in the "
+                                 "simulation time controls.")
+            else:
+                ui.Label(f"Wall clock, {self.manager.hours_per_second:g} data h/s "
+                         f"({'playing' if self.manager.playing else 'paused'})", width=0)
 
     def _build_layer_row(self, name: str) -> None:
         layer = self.manager.layers[name]
@@ -98,18 +107,10 @@ class WeatherPanel:
         self.window.frame.rebuild()
 
     # ---------------------------------------------------------------- events
-    def _toggle_play(self) -> None:
-        playing = self.manager.toggle_play()
-        if self._play_button:
-            self._play_button.text = "Pause" if playing else "Play"
-
-    def _on_time_slider(self, model: Any) -> None:
+    def _set_follow(self, follow: bool) -> None:
         if self._syncing:
             return
-        self.manager.pause()
-        self.manager.seek(model.get_value_as_float())
-        if self._play_button:
-            self._play_button.text = "Play"
+        self.manager.play() if follow else self.manager.pause()
 
     def _on_visible(self, name: str, visible: bool) -> None:
         if not self._syncing and name in self.manager:
@@ -139,7 +140,8 @@ class WeatherPanel:
         now = self.manager.current_time
         if now is None:
             return "no data"
-        return f"{now:%a %d %b %H:%MZ}  (+{self.manager._wrapped_hours():.1f} h)"
+        held = self.manager.follows_simulation and not self.manager.playing
+        return f"{now:%a %d %b %H:%MZ}{'  (held)' if held else ''}"
 
     def _on_tick(self, _manager: WeatherLayers) -> None:
         try:
@@ -153,8 +155,9 @@ class WeatherPanel:
         try:
             if self._time_label:
                 self._time_label.text = self._time_text()
-            if self._time_slider_model is not None:
-                self._time_slider_model.set_value(self.manager._wrapped_hours())
+            if self._follow_model is not None and \
+                    self._follow_model.get_value_as_bool() != self.manager.playing:
+                self._follow_model.set_value(self.manager.playing)
             for name, row in self._rows.items():
                 layer = self.manager.layers.get(name)
                 if layer is None:

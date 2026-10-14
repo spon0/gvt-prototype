@@ -39,6 +39,7 @@ from pxr import Sdf, Tf, Usd, UsdGeom
 
 from . import _log
 from .player import blended_values, frame_at, subscribe_update, wrap_hours, _release
+from .sim_clock import SimClock
 from .style import OpacityRamp, Style
 from .vector import VectorSequence
 from .usd_sphere import GribSphere, enable_fractional_cutout_opacity
@@ -250,7 +251,17 @@ class WeatherLayers:
         base_radius / separation: first shell's radius and the gap between shells
             (stage units). Separate shells avoid coplanar surfaces fighting.
         hours_per_second: data hours per wall-clock second.
-        clock: "wall" or "timeline" (follows the Kit timeline's play/scrub).
+        clock: "wall" (advance by frame dt), "timeline" (follow the Kit timeline) or
+            "simulation" (follow a host app's simulation clock - see sim_clock).
+        sim_clock: the object that owns the simulation clock, for clock="simulation".
+            Anything that offers ``get_simulation_event_stream()`` plus one of
+            ``get_simulation_utc_datetime()`` / ``get_current_datetime()`` / ``utc_datetime``
+            works, as does a plain callable returning a UTC datetime (then the layers
+            fall back to ticking on the app update event).
+        sim_event_type: carb event type to listen for; defaults to the type named
+            ``gvt.SIMULATION_TIME_UPDATED`` so nothing has to be imported from the host.
+        sim_offset_hours: shift data time against simulation time (handy when the run
+            you have on disk does not cover "now").
         max_upload_hz: cap on colour uploads per second, across all layers.
     """
 
@@ -258,8 +269,10 @@ class WeatherLayers:
 
     def __init__(self, stage: Any = None, root: str = "/World/Weather", *,
                  base_radius: float = 64.0, separation: float = 0.3,
-                 hours_per_second: float = 6.0, interpolate: bool = True, loop: bool = True,
-                 clock: str = "wall", max_upload_hz: float | None = 30.0,
+                 hours_per_second: float = 6.0, interpolate: bool = True,
+                 loop: bool | None = None, clock: str = "wall", sim_clock: Any = None,
+                 sim_event_type: int | None = None, sim_offset_hours: float = 0.0,
+                 max_upload_hz: float | None = 30.0,
                  max_points: int | None = 400_000, unlit: bool = True,
                  emissive_intensity: float = 1000.0, material: str = "mdl",
                  double_sided: bool = False, backend: str = "auto",
@@ -277,8 +290,12 @@ class WeatherLayers:
         self.separation = float(separation)
         self.hours_per_second = float(hours_per_second)
         self.interpolate = interpolate
-        self.loop = loop
         self.clock = clock
+        # a simulation clock is a real timeline, so holding the ends beats wrapping
+        self.loop = (clock != "simulation") if loop is None else bool(loop)
+        self.sim_clock = sim_clock
+        self.sim_event_type = sim_event_type
+        self.sim_offset_hours = float(sim_offset_hours)
         self.max_upload_hz = max_upload_hz
         self.defaults = dict(max_points=max_points, unlit=unlit, material=material,
                              emissive_intensity=emissive_intensity, double_sided=double_sided,
@@ -488,14 +505,62 @@ class WeatherLayers:
     def _wrapped_hours(self) -> float:
         return wrap_hours(self.hours, 0.0, self.span_hours, self.loop)
 
+    def sync_to_simulation(self, sim_clock: Any, *, event_type: int | None = None,
+                           offset_hours: float = 0.0, loop: bool = False) -> "WeatherLayers":
+        """Follow a host app's simulation clock instead of wall time.
+
+        ``sim_clock`` is the object owning the clock (in GVT, the GvtManager). Call
+        before or after :meth:`start`; an existing subscription is swapped over.
+        """
+        self.sim_clock = sim_clock
+        self.sim_event_type = event_type if event_type is not None else self.sim_event_type
+        self.sim_offset_hours = float(offset_hours)
+        self.clock = "simulation"
+        self.loop = bool(loop)
+        if self._sub is not None:  # re-subscribe on the new clock
+            _release(self._sub)
+            self._sub = None
+            self.start(self.playing)
+        return self
+
+    @property
+    def clock_adapter(self) -> SimClock:
+        """Read/write view of the host clock (also what a time panel drives)."""
+        return SimClock(self.sim_clock)
+
+    def _simulation_datetime(self) -> _dt.datetime | None:
+        return SimClock(self.sim_clock).now()
+
+    def _subscribe_simulation(self) -> Any:
+        """Tick on the host's simulation event, or on app update if it has no stream."""
+        stream = self.clock_adapter.event_stream()
+        if stream is None:
+            _log.warn("sim_clock has no get_simulation_event_stream(); following it on app update")
+            return subscribe_update(lambda _dt_: self._on_sim_event(None), f"{__package__}.layers")
+        event_type = self.sim_event_type
+        if event_type is None:
+            import carb.events
+
+            event_type = carb.events.type_from_string("gvt.SIMULATION_TIME_UPDATED")
+        return stream.create_subscription_to_pop_by_type(
+            event_type, self._on_sim_event, name=f"{__package__}.layers simulation clock")
+
     def start(self, play: bool = True) -> "WeatherLayers":
         if self._sub is None:
-            if self.clock == "timeline":
-                import omni.timeline
+            if self.clock == "simulation" and self._simulation_datetime() is None:
+                _log.error("clock='simulation' needs a sim_clock exposing a UTC datetime; "
+                           "falling back to the wall clock")
+                self.clock = "wall"
+            if self.clock == "simulation":
+                self._sub = self._subscribe_simulation()
+            else:
+                if self.clock == "timeline":
+                    import omni.timeline
 
-                self._timeline = omni.timeline.get_timeline_interface()
-            self._sub = subscribe_update(self._on_update, f"{__package__}.layers")
+                    self._timeline = omni.timeline.get_timeline_interface()
+                self._sub = subscribe_update(self._on_update, f"{__package__}.layers")
         self.playing = play
+        self._apply_clock(0.0)  # land on the host clock before the first paint
         self.render(force=True)
         return self
 
@@ -522,7 +587,13 @@ class WeatherLayers:
     def seek_time(self, when: _dt.datetime) -> None:
         if self.epoch is None:
             return
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_dt.timezone.utc)
         self.seek((when - self.epoch).total_seconds() / 3600.0)
+
+    @property
+    def follows_simulation(self) -> bool:
+        return self.clock == "simulation" and self.sim_clock is not None
 
     # ---------------------------------------------------------------- per frame
     def _on_update(self, dt: float) -> None:
@@ -532,13 +603,29 @@ class WeatherLayers:
             _log.error(f"WeatherLayers stopped: {exc!r}")
             self.stop()
 
-    def step(self, dt: float) -> bool:
-        if self.fractional_cutout:
-            self._watch_render_settings()
-        if self.clock == "timeline" and self._timeline is not None:
+    def _on_sim_event(self, event: Any) -> None:
+        """The host advanced its simulation clock: match the data to it."""
+        try:
+            self.step(0.0)
+        except Exception as exc:  # noqa: BLE001
+            _log.error(f"WeatherLayers stopped: {exc!r}")
+            self.stop()
+
+    def _apply_clock(self, dt: float) -> None:
+        """Move the play head for this tick, from whichever clock is driving."""
+        if self.clock == "simulation":
+            now = self._simulation_datetime()
+            if now is not None and self.epoch is not None and self.playing:
+                self.hours = (now - self.epoch).total_seconds() / 3600.0 + self.sim_offset_hours
+        elif self.clock == "timeline" and self._timeline is not None:
             self.hours = self._timeline.get_current_time() * self.hours_per_second
         elif self.playing:
             self.hours += dt * self.hours_per_second
+
+    def step(self, dt: float) -> bool:
+        if self.fractional_cutout:
+            self._watch_render_settings()
+        self._apply_clock(dt)
         if self.max_upload_hz:
             now = time.perf_counter()
             if now - self._last_upload < 1.0 / self.max_upload_hz:

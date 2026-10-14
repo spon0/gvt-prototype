@@ -56,7 +56,7 @@ STARFIELD_TEXTURE_PATH = os.path.join(_EXT_MODULE_DIR, "textures", "starfield.pn
 # daylight. A dim procedural starfield at intensity 1.0 was very likely
 # rendering, just far below the visible floor. Same order of magnitude as
 # the sun so it's viewable against this app's exposure setup.
-STARFIELD_INTENSITY = 2500.0
+STARFIELD_INTENSITY = 3000.0
 
 # Matches the window name the app's own setup extension (`setup.py`,
 # `get_viewport_from_window_name("Viewport")`) already assumes for this app.

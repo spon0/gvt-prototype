@@ -14,6 +14,26 @@ from .style import OpacityRamp, Style
 
 
 
+def _resolve_sim_clock(get: Any) -> Any:
+    """Fetch the host's simulation-clock object named in the settings, if any.
+
+    Resolved by name (``sim_clock_module`` + ``sim_clock_getter``) so this extension
+    never imports the host app - which imports this one.
+    """
+    module_name = get("sim_clock_module", "") or ""
+    if not module_name:
+        return None
+    import importlib
+
+    try:
+        module = importlib.import_module(module_name)
+        getter = getattr(module, get("sim_clock_getter", "get_sim_manager") or "get_sim_manager")
+        return getter()
+    except Exception as exc:  # noqa: BLE001 - a missing host clock must not break startup
+        _log.error(f"could not resolve the simulation clock from {module_name}: {exc}")
+        return None
+
+
 def _num(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
@@ -69,6 +89,7 @@ class GribSphereExtension(omni.ext.IExt):
                 base_radius=float(get("radius", 64.0)),
                 separation=float(get("layer_separation", 0.3)),
                 hours_per_second=float(get("hours_per_second", 6.0)), clock=get("clock", "wall"),
+                sim_clock=_resolve_sim_clock(get), sim_offset_hours=float(get("sim_offset_hours", 0.0)),
                 max_points=int(get("max_points", 400_000)), unlit=bool(get("unlit", True)),
                 emissive_intensity=float(get("emissive_intensity", 1000.0)),
                 material=str(get("material", "mdl")),
