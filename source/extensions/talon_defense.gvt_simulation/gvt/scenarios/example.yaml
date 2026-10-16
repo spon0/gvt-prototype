@@ -1,0 +1,109 @@
+# A GVT scenario: when the simulation is, and what is in it.
+#
+#   exts."talon_defense.gvt_simulation".scenario = "C:/.../example.yaml"
+# or, from the Script Editor:
+#   import gvt; gvt.run(r"C:/.../example.yaml")
+#
+# Every key under `time` and `settings` is optional. `time` fields left out are left
+# as the operator set them, so a scenario can pin the date and inherit the speed.
+
+name: Pacific weather and overflight
+description: >
+  GFS fields over the globe with a wind field and two satellites, at a fixed start
+  time so the weather, the sun and the orbits all agree.
+
+time:
+  start: 2026-10-16T12:00:00Z   # UTC; "now" also works
+  scale: 1000                   # simulated seconds per real second (~16.7 min/s)
+  paused: false
+
+settings:
+  # The one scale everything geospatial shares: Earth's radius in stage units.
+  # 6371 km * EARTH_DISPLAY_SCALE (1e-5) = 63.71 in this app.
+  earth_radius: 63.71
+
+  weather:                      # how the shared WeatherLayers manager is built
+    base_radius: 66.0
+    separation: 0.1
+    unlit: false
+    ambient: 50                 # night-side glow, so lit shells aren't black
+    fractional_cutout: false    # the app's .kit already sets the render flags
+    panel: true                 # open the Weather Layers window
+
+  satellite:
+    marker_radius: 0.35
+    trail_minutes: 0            # 0 = one orbital period, read from the TLE
+
+entities:
+  - name: pwat
+    kind: weather
+    glob: C:/data/gfs/3c567073-45b0-4ebe-8e41-fb677bfc0464/*.pwat.*.grib2
+    select: { shortName: pwat }
+    cmap: turbo
+    opacity_ramp: [20, 60, 0.0, 0.15]
+
+  - name: tcdc
+    kind: weather
+    glob: C:/data/gfs/3c567073-45b0-4ebe-8e41-fb677bfc0464/*.tcdc.*.grib2
+    select: { shortName: tcc }
+    cmap: white
+    opacity_ramp: [0, 100, 0.0, 0.15]
+
+  - name: wind10m
+    kind: wind
+    glob: C:/data/gfs/3c567073-45b0-4ebe-8e41-fb677bfc0464/*.wind10m.*.grib2
+    select_u: { shortName: 10u }
+    select_v: { shortName: 10v }
+    mode: arrows                # speed | arrows | both
+    step_deg: 0.75
+    length: 1.1
+    speed_ref: 2
+    vmin: 0
+    vmax: 30
+
+  # ---- satellites -----------------------------------------------------------------
+  # `tle` holds the two element-set lines inline. For real traffic use
+  # `tools/fetch_tle.py` to pull a CelesTrak group, then address objects out of it by
+  # name: { kind: satellite, tle_file: "C:/data/tle/stations.txt", tle_name: "ISS (ZARYA)" }
+  #
+  # Positions are earth-fixed (ITRS), the frame the sun and the weather shells use, so
+  # the trails are ground-relative: a LEO satellite draws the familiar westward spiral,
+  # a Molniya its long northern loop, and a geostationary satellite barely moves at all
+  # (hence trail_minutes: 0 for those - the trail would be a dot).
+  #
+  # trail_minutes: omit it for one full orbit, or give a span; 0 draws no trail.
+
+  # - name: ISS
+  #   kind: satellite
+  #   tle:
+  #     - "1 25544U 98067A   26289.69339541  .00001764  00000+0  38792-4 0  9997"
+  #     - "2 25544  51.6439 211.2001 0007417  17.6667  85.6398 15.50103472202482"
+  #   color: [0.3, 1.0, 0.5]
+  #   marker_radius: 0.2
+  #   trail_minutes: 10
+
+  # Every object in a TLE file, as one entity. `tools/fetch_tle.py --group weather`
+  # writes this file; CelesTrak's weather group is ~70 objects, mostly polar imagers
+  # around 850 km plus the geostationary belt at 35,790 km.
+  #
+  # With no `color`, a group colours its members by orbit band, which is what makes a
+  # mixed group readable: green low-earth, amber middle, blue geostationary, magenta
+  # eccentric. Trails default to off for a group - 70 of them is a lot of propagation
+  # for a picture that is mostly overlapping lines - so ask for one if you want it.
+  #
+  # `match` / `exclude` / `limit` cut the file down: exclude: [DEB, "R/B"] drops debris
+  # and rocket bodies, match: [NOAA, METOP] keeps a family.
+  - name: weather-sats
+    kind: satellite_group
+    tle_file: C:/data/tle/weather.txt
+    marker_radius: 0.2
+    color: [0.3, 1.0, 0.5]
+    trail_minutes: 10
+    exclude: [DEB, "R/B"]
+
+  # Entities can be written ahead of the extension that implements them: a kind with
+  # no provider loaded is reported at startup and skipped, not an error.
+  - name: i5-corridor
+    kind: road_network
+    enabled: false
+    path: C:/data/roads/i5.shp

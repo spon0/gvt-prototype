@@ -1,0 +1,46 @@
+[package]
+version = "0.1.0"
+title = "GVT Simulation"
+description = "Loads a scenario file (YAML/TOML/JSON/Python) into the stage: the time context plus every entity in it."
+category = "Simulation"
+keywords = ["gvt", "simulation", "scenario", "entity", "satellite", "weather", "tle"]
+readme = "docs/README.md"
+changelog = "docs/CHANGELOG.md"
+repository = ""
+
+[dependencies]
+"omni.usd" = {}
+"omni.kit.pipapi" = {}                     # PyYAML on demand, skyfield for satellites
+# Deliberately NOT a dependency: talon_defense.weather_overlay and the viewer
+# extension. Weather entities and the host clock are resolved at run time, so this
+# extension loads in any order, and in a build where those are absent the scenarios
+# that don't need them still run.
+
+# PyYAML is installed lazily by the loader (only .yaml scenarios need it) and skyfield
+# lazily by the satellite provider, so an air-gapped build with no wheels can still run
+# TOML/JSON/Python scenarios. Listed here so a normal build pre-fetches both.
+[python.pipapi]
+requirements = ["pyyaml", "skyfield"]
+modules = ["yaml", "skyfield"]  # import names for pipapi's install check
+use_online_index = true
+
+[[python.module]]
+name = "gvt"
+
+# Point this at a scenario file to have it load at startup. Override from your .kit:
+#   [settings]
+#   exts."talon_defense.gvt_simulation".scenario = "C:/scenarios/pacific.yaml"
+[settings]
+exts."talon_defense.gvt_simulation".scenario = "C:/Users/Owner/Projects/gvt-prototype/source/extensions/talon_defense.gvt_simulation/gvt/scenarios/example.yaml"             # path to a .yaml/.toml/.json/.py scenario
+exts."talon_defense.gvt_simulation".autostart = true          # false = load it only when asked
+exts."talon_defense.gvt_simulation".strict = false            # true = an unknown entity kind is an error
+exts."talon_defense.gvt_simulation".clock_timeout = 5.0       # seconds to wait for the host clock
+
+# The app's master clock, resolved by name so this extension imports nothing from the
+# viewer extension (and so the two can start in either order).
+exts."talon_defense.gvt_simulation".sim_clock_module = "talon_defense.geospatial_virtual_testbed_viewer_ext.extension"
+exts."talon_defense.gvt_simulation".sim_clock_getter = "get_sim_manager"
+
+[[test]]
+dependencies = ["omni.kit.test"]
+args = []
