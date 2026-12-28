@@ -29,6 +29,8 @@ repository = "https://github.com/NVIDIA-Omniverse/kit-app-template"  # URL of th
 "talon_defense.weather_overlay" = {}
 
 [settings]
+# Mark Miami, Tampa and Key West on the globe, to check georeferencing.
+exts."talon_defense.geospatial_virtual_testbed_viewer_ext".geo_markers = false
 
 [[python.module]]  # Main python module this extension provides, it will be publicly available as "import omni.hello.world"
 name = "talon_defense.geospatial_virtual_testbed_viewer_ext"

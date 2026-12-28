@@ -13,6 +13,7 @@ import os
 import time
 
 import carb
+import carb.settings
 import omni.ext
 import omni.kit.app
 import omni.usd
@@ -35,6 +36,7 @@ from .stage_management import StageManager
 
 from .camera_control import CameraControl
 from .earth import Earth
+from .markers import create_markers
 from .sun import Sun
 
 from talon_defense.weather_overlay import WeatherLayers, OpacityRamp, open_panel, fetch_gfs
@@ -194,6 +196,8 @@ class GvtManager(omni.ext.IExt):
                 UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
 
                 self._earth.create_earth(stage)
+                if carb.settings.get_settings().get(GEO_MARKERS_SETTING):
+                    create_markers(stage)
                 self._sun.create_sun(stage)
                 self._create_starfield(stage)
                 #self._demo_weather(stage)
