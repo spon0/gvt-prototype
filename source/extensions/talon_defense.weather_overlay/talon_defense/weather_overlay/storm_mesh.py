@@ -62,3 +62,23 @@ def build_storm_mesh(lat: np.ndarray, lon: np.ndarray, top_ft: np.ndarray,
                      face_counts=np.full(len(faces), 4, np.int32),
                      face_indices=faces.astype(np.int32).reshape(-1),
                      top_ft=ft, cells=cells, dropped=int(echo.sum()) - len(cells))
+
+
+def frame_at(times: np.ndarray, when: float) -> int | None:
+    """Index of the newest frame at or before ``when`` (Unix seconds); None outside the data.
+
+    The last frame stays up for one typical interval, like the others.
+    """
+    if not times[0] <= when < end_time(times):
+        return None
+    return int(np.searchsorted(times, when, side="right")) - 1
+
+
+def end_time(times: np.ndarray) -> float:
+    return float(times[-1] + (np.median(np.diff(times)) if len(times) > 1 else 0) + 1)
+
+
+def dim_below(rgb: np.ndarray, top_ft: np.ndarray, level_ft: float) -> np.ndarray:
+    """Gray out points whose echo top is under ``level_ft``; the rest keep their color."""
+    gray = (rgb @ np.array([0.2126, 0.7152, 0.0722], np.float32))[:, None] * np.float32(0.25)
+    return np.where((top_ft >= level_ft)[:, None], rgb, gray).astype(np.float32)

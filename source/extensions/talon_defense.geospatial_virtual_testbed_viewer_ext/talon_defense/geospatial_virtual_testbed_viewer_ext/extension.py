@@ -41,7 +41,7 @@ from .markers import create_markers
 from .sun import Sun
 
 from talon_defense.weather_overlay import WeatherLayers, OpacityRamp, open_panel, fetch_gfs
-from talon_defense.weather_overlay.storm import show_storm_frame
+from talon_defense.weather_overlay.storm import open_storm
 
 # Any class derived from `omni.ext.IExt` in top level module (defined in
 # `python.modules` of `extension.toml`) will be instantiated when extension
@@ -73,6 +73,7 @@ class GvtManager(omni.ext.IExt):
         self._earth: Earth = Earth()
         self._sun: Sun = Sun(self)
         self._weather = None
+        self._storm = None
 
         usd_context = omni.usd.get_context()
 
@@ -222,22 +223,25 @@ class GvtManager(omni.ext.IExt):
 
 
     def _show_storm(self, stage):
-        """Show the configured echo top frame, frozen at its own time so the sun is right."""
+        """Play the configured echo tops, with the simulation clock moved to the storm."""
+        if self._storm is not None:  # a new stage was opened
+            self._storm.destroy()
+            self._storm = None
         settings = carb.settings.get_settings()
         path = settings.get(STORM_FILE_SETTING)
         if not path:
             return
         try:
-            when, lat, lon = show_storm_frame(
-                stage, path, int(settings.get(STORM_FRAME_SETTING)),
+            self._storm = open_storm(
+                stage, path, self,
                 earth_radius=EARTH_RADIUS_M * EARTH_DISPLAY_SCALE,
                 exaggeration=float(settings.get(STORM_EXAGGERATION_SETTING)))
         except (OSError, KeyError, ValueError) as exc:
             carb.log_error(f"[gvt] storm not shown, could not use {path}: {exc}")
             return
-        self.set_simulation_paused(True)
-        self.set_simulation_utc_datetime(when)
-        asyncio.ensure_future(self._camera.look_at(get_active_viewport(), lat, lon))
+        self.set_simulation_time_scale(float(settings.get(STORM_SPEED_SETTING)))
+        self._storm.seek(int(settings.get(STORM_FRAME_SETTING)))
+        asyncio.ensure_future(self._camera.look_at(get_active_viewport(), *self._storm.center))
 
     def _on_stage_event(self, event):
         if event.type == int(StageEventType.OPENED):
@@ -315,6 +319,9 @@ class GvtManager(omni.ext.IExt):
         _SIM_MANAGER = None
         self._stage_event_sub = None
         self._app_update_sub = None
+        if self._storm is not None:
+            self._storm.destroy()
+            self._storm = None
         if self._clock_manager:
             self._clock_manager.destroy()
             self._clock_manager = None

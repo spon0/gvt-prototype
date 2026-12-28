@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from talon_defense.weather_overlay.storm_mesh import build_storm_mesh  # noqa: E402
+from talon_defense.weather_overlay.storm_mesh import build_storm_mesh, dim_below, end_time, frame_at  # noqa: E402
 
 R = 63.71  # stage units, as in the viewer
 LAT = np.array([28.0, 27.99, 27.98, 27.97])
@@ -71,3 +71,17 @@ def test_rejects_bad_input():
         build_storm_mesh(LAT[::-1], LON, grid(), R)
     with pytest.raises(ValueError, match="no echo"):
         build_storm_mesh(LAT, LON, grid(np.nan), R)
+
+
+def test_frame_follows_uneven_times():
+    times = np.array([1000, 1113, 1240, 1360])  # like MRMS, not exactly 2 minutes apart
+    assert frame_at(times, 999) is None
+    assert [frame_at(times, t) for t in (1000, 1112.9, 1113, 1300, 1360, 1479)] == [0, 0, 1, 2, 3, 3]
+    assert frame_at(times, end_time(times)) is None
+
+
+def test_dim_below_grays_only_lower_tops():
+    rgb = np.array([[0.1, 0.5, 0.3], [0.9, 0.8, 0.1], [0.2, 0.2, 0.6]], np.float32)
+    out = dim_below(rgb, np.array([34999, 35000, 50000], np.float32), 35000)
+    assert np.array_equal(out[1:], rgb[1:])
+    assert out[0, 0] == out[0, 1] == out[0, 2] < rgb[0].max()
