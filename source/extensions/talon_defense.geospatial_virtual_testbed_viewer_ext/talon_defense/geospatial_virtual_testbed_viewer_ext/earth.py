@@ -1,7 +1,8 @@
 import carb
-from pxr import UsdGeom, Gf, Sdf
+from pxr import UsdGeom, Gf, Sdf, Vt
 
 from .constants import *
+from .globe_mesh import build_globe
 
 
 class Earth:
@@ -26,6 +27,8 @@ class Earth:
             )
             return
 
+        self._refine_mesh(stage)
+
         # Center at the origin and apply the display-scale knockdown
         # documented above (earth_medium.usda is authored at real-world
         # meter scale).
@@ -37,6 +40,28 @@ class Earth:
             "referenced earth model "
             f"at {EARTH_PATH} from {EARTH_ASSET_PATH} (scale={EARTH_DISPLAY_SCALE})"
         )
+
+    def _refine_mesh(self, stage):
+        """Override the asset's coarse mesh with a fine one, keeping its material.
+
+        The asset's 64x32 facets dip up to 15 km below the true sphere, as much as a
+        tall storm's height. Built here because as .usda text it would be tens of MB.
+        """
+        prim = stage.GetPrimAtPath(EARTH_GEOM_PATH)
+        if not prim:
+            carb.log_error(f"no globe mesh at {EARTH_GEOM_PATH}; keeping the asset as is")
+            return
+
+        points, normals, uvs, counts, indices = build_globe(EARTH_LON_SEGMENTS, EARTH_LAT_SEGMENTS)
+        mesh = UsdGeom.Mesh(prim)
+        with Sdf.ChangeBlock():
+            mesh.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(points))
+            mesh.GetNormalsAttr().Set(Vt.Vec3fArray.FromNumpy(normals))
+            mesh.GetFaceVertexCountsAttr().Set(Vt.IntArray.FromNumpy(counts))
+            mesh.GetFaceVertexIndicesAttr().Set(Vt.IntArray.FromNumpy(indices))
+            st = UsdGeom.PrimvarsAPI(prim).GetPrimvar("st")
+            st.Set(Vt.Vec2fArray.FromNumpy(uvs))
+            st.SetInterpolation(UsdGeom.Tokens.vertex)
 
     def _ensure_world_prim(self, stage):
         # The Kit Base Editor template's default stage doesn't always ship a

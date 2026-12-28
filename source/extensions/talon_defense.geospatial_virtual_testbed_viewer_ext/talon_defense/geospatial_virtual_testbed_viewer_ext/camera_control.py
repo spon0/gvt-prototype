@@ -8,7 +8,11 @@ from omni.kit.viewport.utility import (
     get_active_viewport
 )
 
+from omni.kit.viewport.utility.camera_state import ViewportCameraState
+from pxr import Gf
+
 from .constants import *
+from .globe_mesh import latlon_to_xyz
 
 class CameraControl:
 
@@ -37,3 +41,14 @@ class CameraControl:
                 "[talon_defense.geospatial_virtual_testbed_viewer_ext] selection "
                 f"disabled; orbit pivot set to {EARTH_PATH}"
             )
+
+    async def look_at(self, viewport_api, lat, lon):
+        """Oblique view of a place on the globe from the south; orbiting pivots on it."""
+        # Kit turns the camera shortly after the stage is switched to Z-up; aim after that.
+        for _ in range(5):
+            await omni.kit.app.get_app().next_update_async()
+        eye = Gf.Vec3d(*latlon_to_xyz(lat - 5.0, lon, 400e3)) * EARTH_DISPLAY_SCALE
+        target = Gf.Vec3d(*latlon_to_xyz(lat, lon)) * EARTH_DISPLAY_SCALE
+        camera = ViewportCameraState(viewport_api=viewport_api)
+        camera.set_position_world(eye, True)
+        camera.set_target_world(target, True)

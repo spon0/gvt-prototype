@@ -13,6 +13,7 @@ import os
 import time
 
 import carb
+import carb.settings
 import omni.ext
 import omni.kit.app
 import omni.usd
@@ -35,9 +36,12 @@ from .stage_management import StageManager
 
 from .camera_control import CameraControl
 from .earth import Earth
+from .globe_mesh import EARTH_RADIUS_M
+from .markers import create_markers
 from .sun import Sun
 
 from talon_defense.weather_overlay import WeatherLayers, OpacityRamp, open_panel, fetch_gfs
+from talon_defense.weather_overlay.storm import open_storm
 
 # Any class derived from `omni.ext.IExt` in top level module (defined in
 # `python.modules` of `extension.toml`) will be instantiated when extension
@@ -69,6 +73,7 @@ class GvtManager(omni.ext.IExt):
         self._earth: Earth = Earth()
         self._sun: Sun = Sun(self)
         self._weather = None
+        self._storm = None
 
         usd_context = omni.usd.get_context()
 
@@ -194,11 +199,14 @@ class GvtManager(omni.ext.IExt):
                 UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
 
                 self._earth.create_earth(stage)
+                if carb.settings.get_settings().get(GEO_MARKERS_SETTING):
+                    create_markers(stage)
                 self._sun.create_sun(stage)
                 self._create_starfield(stage)
                 #self._demo_weather(stage)
 
                 self._camera.apply_selection_lock_and_pivot(get_active_viewport(), stage)
+                self._show_storm(stage)
 
                 if self._clock_manager is None:
                     from .time_manager import TimeControlFrame
@@ -213,6 +221,29 @@ class GvtManager(omni.ext.IExt):
                     else:
                         carb.log_warn("[gvt] no viewport window yet: time controls not built")
 
+
+    def _show_storm(self, stage):
+        """Play the configured echo tops, with the simulation clock moved to the storm."""
+        if self._storm is not None:  # a new stage was opened
+            self._storm.destroy()
+            self._storm = None
+        settings = carb.settings.get_settings()
+        path = settings.get(STORM_FILE_SETTING)
+        if not path:
+            return
+        try:
+            self._storm = open_storm(
+                stage, path, self,
+                viewport_window=get_active_viewport_window(),
+                title=settings.get(STORM_TITLE_SETTING) or "",
+                earth_radius=EARTH_RADIUS_M * EARTH_DISPLAY_SCALE,
+                exaggeration=float(settings.get(STORM_EXAGGERATION_SETTING)))
+        except (OSError, KeyError, ValueError) as exc:
+            carb.log_error(f"[gvt] storm not shown, could not use {path}: {exc}")
+            return
+        self.set_simulation_time_scale(float(settings.get(STORM_SPEED_SETTING)))
+        self._storm.seek(int(settings.get(STORM_FRAME_SETTING)))
+        asyncio.ensure_future(self._camera.look_at(get_active_viewport(), *self._storm.center))
 
     def _on_stage_event(self, event):
         if event.type == int(StageEventType.OPENED):
@@ -290,6 +321,9 @@ class GvtManager(omni.ext.IExt):
         _SIM_MANAGER = None
         self._stage_event_sub = None
         self._app_update_sub = None
+        if self._storm is not None:
+            self._storm.destroy()
+            self._storm = None
         if self._clock_manager:
             self._clock_manager.destroy()
             self._clock_manager = None

@@ -178,9 +178,11 @@ class TimeControlFrame(ui.Frame):
 
     # ------------------------------------------------------------------ reading
     def _on_sim_time(self, event):
-        """The master clock moved: mirror it into the readout."""
-        if self._manager.is_simulation_paused():
-            return  # paused: the boxes belong to the user, don't fight their typing
+        """The master clock moved: mirror it into the readout.
+
+        While paused it only moves when something sets it (e.g. the storm scrubber).
+        The boxes must follow, since playing adopts whatever they say.
+        """
         current_dt = self._manager.get_simulation_utc_datetime()
         self._syncing = True
         try:
