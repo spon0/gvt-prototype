@@ -156,16 +156,20 @@ def _resolve_clock(get: Any) -> Any:
     return host
 
 
-async def _wait_for_stage(tries: int = 200) -> Any:
-    """Kit opens the stage a few frames after extensions start up."""
+async def _wait_for_stage(tries: int = 5000) -> Any:
+    """The stage, once Kit has finished opening it.
+
+    It exists a while before that, but what is added while it is still opening may never
+    be rendered: the prims are there, visible and updating, yet nothing shows.
+    """
     import omni.kit.app
     import omni.usd
 
     app = omni.kit.app.get_app()
     for _ in range(tries):
-        stage = omni.usd.get_context().get_stage()
-        if stage is not None:
-            return stage
+        context = omni.usd.get_context()
+        if context.get_stage_state() == omni.usd.StageState.OPENED:
+            return context.get_stage()
         await app.next_update_async()
     return None
 
