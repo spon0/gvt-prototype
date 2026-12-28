@@ -14,6 +14,7 @@ GEO_MARKERS_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext
 
 # Echo tops in 3D; see config/extension.toml.
 STORM_FILE_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/storm_file"
+STORM_TITLE_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/storm_title"
 STORM_FRAME_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/storm_frame"
 STORM_SPEED_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/storm_speed"
 STORM_EXAGGERATION_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/storm_exaggeration"

@@ -49,7 +49,8 @@ class StormPlayer:
         self._stage = stage
         self._earth_radius = float(earth_radius)
         self._style = Style(cmap="viridis", vmin=COLOR_RANGE_FT[0], vmax=COLOR_RANGE_FT[1], opacity=1.0)
-        self.panel: Any = None  # set by open_storm
+        self.panel: Any = None  # these two are set by open_storm
+        self.legend: Any = None
         # At the current exaggeration, filled as frames play. About 4 MB each, but building
         # one takes longer than a rendered frame, so later loops play smoother.
         self._meshes: dict[int, StormMesh] = {}
@@ -72,6 +73,15 @@ class StormPlayer:
         top = self._top_ft[self.frame]
         return float((top >= self.flight_level * 100).sum() / max(1, np.isfinite(top).sum()))
 
+    @property
+    def color_range_ft(self) -> tuple[float, float]:
+        return COLOR_RANGE_FT
+
+    @property
+    def color_scale(self) -> np.ndarray:
+        """(N, 3) linear RGB, evenly spaced over color_range_ft."""
+        return self._style.lut
+
     # ---------------------------------------------------------------- controls
     def seek(self, frame: int) -> None:
         """Move the simulation clock to a frame."""
@@ -89,9 +99,10 @@ class StormPlayer:
 
     def destroy(self) -> None:
         self._subscription = None
-        if self.panel is not None:
-            self.panel.destroy()
-            self.panel = None
+        for widget in (self.panel, self.legend):
+            if widget is not None:
+                widget.destroy()
+        self.panel = self.legend = None
         self.on_change.clear()
         layer = self._stage.GetSessionLayer() if self._stage else None
         if layer and layer.GetPrimAtPath(STORM_PATH):
@@ -170,11 +181,14 @@ class StormPlayer:
             mesh.GetVisibilityAttr().Set(UsdGeom.Tokens.inherited)
 
 
-def open_storm(stage: Usd.Stage, npz_path: str, sim_clock: Any, **kwargs: Any) -> StormPlayer:
-    """Start a player and open its panel."""
-    from .storm_ui import StormPanel
+def open_storm(stage: Usd.Stage, npz_path: str, sim_clock: Any, *, viewport_window: Any = None,
+               title: str = "", **kwargs: Any) -> StormPlayer:
+    """Start a player, open its panel and draw its legend over ``viewport_window``."""
+    from .storm_ui import StormLegend, StormPanel
 
     player = StormPlayer(stage, npz_path, sim_clock, **kwargs)
     player.panel = StormPanel(player)
+    if viewport_window is not None:
+        player.legend = StormLegend(player, viewport_window, title)
     _log.info(f"storm: {len(player.times)} frames from {player.frame_time(0):%Y-%m-%d %H:%MZ}")
     return player

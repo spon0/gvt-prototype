@@ -234,6 +234,8 @@ class GvtManager(omni.ext.IExt):
         try:
             self._storm = open_storm(
                 stage, path, self,
+                viewport_window=get_active_viewport_window(),
+                title=settings.get(STORM_TITLE_SETTING) or "",
                 earth_radius=EARTH_RADIUS_M * EARTH_DISPLAY_SCALE,
                 exaggeration=float(settings.get(STORM_EXAGGERATION_SETTING)))
         except (OSError, KeyError, ValueError) as exc:

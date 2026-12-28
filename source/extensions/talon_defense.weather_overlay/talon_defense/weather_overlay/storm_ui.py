@@ -1,4 +1,4 @@
-"""omni.ui panel for StormPlayer: frame scrubber, vertical scale and flight level.
+"""omni.ui for StormPlayer: a control panel, and a legend drawn over the 3D view.
 
 Play, pause and speed stay in the app's own time controls; see ui.py for why.
 """
@@ -6,13 +6,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import omni.ui as ui
+
+from .storm_mesh import dim_below
 
 if TYPE_CHECKING:
     from .storm import StormPlayer
 
 WINDOW_TITLE = "Storm"
 LABEL_WIDTH = 100
+
+# NOAA asks for credit, and that altered data not be presented as the original.
+CREDIT = "Observed radar: NOAA MRMS, cropped and converted to feet"
 
 
 class StormPanel:
@@ -103,3 +109,84 @@ class StormPanel:
         if self.window is not None:
             self.window.destroy()
             self.window = None
+
+
+class StormLegend:
+    """Color scale, time, vertical scale and data credit, for anyone watching the view.
+
+    Hidden with the storm, so it never labels a view that has no data in it.
+    """
+
+    BAR_WIDTH = 360
+    FRAME_NAME = "talon_defense.gvt.storm_legend"
+
+    def __init__(self, player: "StormPlayer", viewport_window: Any, title: str = ""):
+        self.player = player
+        self._title = title
+        self._bar = ui.ByteImageProvider()
+        self._level: int | None = None  # flight level the bar was last drawn for
+        self._frame = viewport_window.get_frame(self.FRAME_NAME)
+        with self._frame:
+            self._build()
+        player.on_change.append(self._sync)
+        self._sync()
+
+    def _build(self) -> None:
+        low, high = (int(v / 1000) for v in self.player.color_range_ft)
+        ticks = range(low, high + 1, 10)
+        text, small = {"font_size": 16}, {"font_size": 14, "color": 0xFFCCCCCC}
+        with ui.VStack():
+            ui.Spacer()
+            with ui.HStack(height=0):
+                ui.Spacer(width=20)
+                with ui.ZStack(width=self.BAR_WIDTH + 40, height=0):
+                    ui.Rectangle(style={"background_color": 0xB0201C1A, "border_radius": 4})
+                    with ui.HStack(height=0):
+                        ui.Spacer(width=20)
+                        with ui.VStack(width=self.BAR_WIDTH, height=0, spacing=4):
+                            ui.Spacer(height=6)
+                            self._time_label = ui.Label("", height=20, style={"font_size": 20})
+                            self._units_label = ui.Label("", height=18, style=text)
+                            ui.ImageWithProvider(self._bar, height=14,
+                                                 fill_policy=ui.IwpFillPolicy.IWP_STRETCH)
+                            with ui.HStack(height=16):
+                                for value in ticks:
+                                    first, last = value == low, value == high
+                                    align = (ui.Alignment.LEFT if first else
+                                             ui.Alignment.RIGHT if last else ui.Alignment.CENTER)
+                                    # End labels get half a slot, so the rest center on their values.
+                                    ui.Label(f"{value}+" if last else str(value), alignment=align, style=small,
+                                             width=ui.Fraction(1 if first or last else 2))
+                            self._scale_label = ui.Label("", height=18, style=text)
+                            ui.Label(CREDIT, height=16, style=small)
+                            ui.Spacer(height=6)
+            ui.Spacer(height=20)
+
+    def _sync(self) -> None:
+        player = self.player
+        self._frame.visible = player.frame is not None
+        if player.frame is None:
+            return
+        self._time_label.text = f"{self._title}  {player.frame_time(player.frame):%Y-%m-%d %H:%MZ}".strip()
+        self._scale_label.text = ("Heights at true scale" if player.exaggeration == 1 else
+                                  f"Vertical scale exaggerated {player.exaggeration:g}x")
+        if player.flight_level != self._level:
+            self._level = player.flight_level
+            self._units_label.text = "Echo top, thousand feet above sea level" + (
+                f" (gray: under FL{self._level:03d})" if self._level else "")
+            self._draw_bar()
+
+    def _draw_bar(self) -> None:
+        """The color scale, grayed below the flight level just as the storm is."""
+        linear = self.player.color_scale
+        feet = np.linspace(*self.player.color_range_ft, len(linear))
+        linear = dim_below(linear, feet, self.player.flight_level * 100)
+        srgb = np.where(linear <= 0.0031308, linear * 12.92, 1.055 * linear ** (1 / 2.4) - 0.055)
+        rgba = np.concatenate([srgb, np.ones((len(srgb), 1))], axis=1)
+        data = (rgba.clip(0, 1) * 255 + 0.5).astype(np.uint8)
+        self._bar.set_bytes_data(data.reshape(-1).tolist(), [len(data), 1])
+
+    def destroy(self) -> None:
+        if self._sync in self.player.on_change:
+            self.player.on_change.remove(self._sync)
+        self._frame.clear()

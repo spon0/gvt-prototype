@@ -35,6 +35,7 @@ exts."talon_defense.geospatial_virtual_testbed_viewer_ext".geo_markers = false
 # The scenario's weather sits far above storm height, so turn it off as well:
 #   --/exts/talon_defense.gvt_simulation/autostart=false
 exts."talon_defense.geospatial_virtual_testbed_viewer_ext".storm_file = ""  # absolute path, "" = off
+exts."talon_defense.geospatial_virtual_testbed_viewer_ext".storm_title = ""  # shown above the legend, e.g. "Hurricane Ian"
 exts."talon_defense.geospatial_virtual_testbed_viewer_ext".storm_frame = 0  # frame to start from (33 = 19:06Z in the default file, near landfall)
 exts."talon_defense.geospatial_virtual_testbed_viewer_ext".storm_exaggeration = 3.0  # vertical scale; much higher turns 1 km cells into spikes
 exts."talon_defense.geospatial_virtual_testbed_viewer_ext".storm_speed = 600.0  # simulated seconds per second: 3 hours in 18 s
