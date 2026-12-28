@@ -36,10 +36,12 @@ from .stage_management import StageManager
 
 from .camera_control import CameraControl
 from .earth import Earth
+from .globe_mesh import EARTH_RADIUS_M
 from .markers import create_markers
 from .sun import Sun
 
 from talon_defense.weather_overlay import WeatherLayers, OpacityRamp, open_panel, fetch_gfs
+from talon_defense.weather_overlay.storm import show_storm_frame
 
 # Any class derived from `omni.ext.IExt` in top level module (defined in
 # `python.modules` of `extension.toml`) will be instantiated when extension
@@ -203,6 +205,7 @@ class GvtManager(omni.ext.IExt):
                 #self._demo_weather(stage)
 
                 self._camera.apply_selection_lock_and_pivot(get_active_viewport(), stage)
+                self._show_storm(stage)
 
                 if self._clock_manager is None:
                     from .time_manager import TimeControlFrame
@@ -217,6 +220,24 @@ class GvtManager(omni.ext.IExt):
                     else:
                         carb.log_warn("[gvt] no viewport window yet: time controls not built")
 
+
+    def _show_storm(self, stage):
+        """Show the configured echo top frame, frozen at its own time so the sun is right."""
+        settings = carb.settings.get_settings()
+        path = settings.get(STORM_FILE_SETTING)
+        if not path:
+            return
+        try:
+            when, lat, lon = show_storm_frame(
+                stage, path, int(settings.get(STORM_FRAME_SETTING)),
+                earth_radius=EARTH_RADIUS_M * EARTH_DISPLAY_SCALE,
+                exaggeration=float(settings.get(STORM_EXAGGERATION_SETTING)))
+        except (OSError, KeyError, ValueError) as exc:
+            carb.log_error(f"[gvt] storm not shown, could not use {path}: {exc}")
+            return
+        self.set_simulation_paused(True)
+        self.set_simulation_utc_datetime(when)
+        asyncio.ensure_future(self._camera.look_at(get_active_viewport(), lat, lon))
 
     def _on_stage_event(self, event):
         if event.type == int(StageEventType.OPENED):

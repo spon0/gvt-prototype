@@ -12,6 +12,11 @@ EARTH_LAT_SEGMENTS = 360
 # Set true to mark Miami, Tampa and Key West on the globe.
 GEO_MARKERS_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/geo_markers"
 
+# One echo top frame in 3D; see config/extension.toml.
+STORM_FILE_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/storm_file"
+STORM_FRAME_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/storm_frame"
+STORM_EXAGGERATION_SETTING = "/exts/talon_defense.geospatial_virtual_testbed_viewer_ext/storm_exaggeration"
+
 # earth_medium.usda ships alongside this module (same folder as
 # extension.py). Resolving it via __file__ rather than a hardcoded path
 # means it keeps working whether Kit loads this module from

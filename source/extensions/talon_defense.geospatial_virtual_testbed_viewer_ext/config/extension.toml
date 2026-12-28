@@ -31,6 +31,12 @@ repository = "https://github.com/NVIDIA-Omniverse/kit-app-template"  # URL of th
 [settings]
 # Mark Miami, Tampa and Key West on the globe, to check georeferencing.
 exts."talon_defense.geospatial_virtual_testbed_viewer_ext".geo_markers = false
+# Show one echo top frame in 3D: a file from weather_overlay/tools/convert_mrms_echotop.py.
+# The scenario's weather sits far above storm height, so turn it off as well:
+#   --/exts/talon_defense.gvt_simulation/autostart=false
+exts."talon_defense.geospatial_virtual_testbed_viewer_ext".storm_file = ""  # absolute path, "" = off
+exts."talon_defense.geospatial_virtual_testbed_viewer_ext".storm_frame = 33  # 19:06Z in the default file, near landfall
+exts."talon_defense.geospatial_virtual_testbed_viewer_ext".storm_exaggeration = 3.0  # vertical scale; much higher turns 1 km cells into spikes
 
 [[python.module]]  # Main python module this extension provides, it will be publicly available as "import omni.hello.world"
 name = "talon_defense.geospatial_virtual_testbed_viewer_ext"
